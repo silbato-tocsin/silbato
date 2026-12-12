@@ -73,6 +73,7 @@ class ScanActivity : AppCompatActivity() {
     private val main = Handler(Looper.getMainLooper())
     @Volatile private var lastLocation: Location? = null
     private var listSize = 0
+    private var testMode = false
     private var camera: Camera? = null
 
     // On-screen scan counters. In memory only, reset every time the scan screen opens, never written anywhere.
@@ -117,7 +118,10 @@ class ScanActivity : AppCompatActivity() {
         WindowCompat.setDecorFitsSystemWindows(window, false)
         settings = Settings(this); store = Store(this); alerts = Alerts(this)
 
-        val list = store.loadWatchlist() ?: run { finish(); return }
+        // With no list turned on this is a test scan: plates are found, read and counted, nothing can match.
+        val loaded = store.loadWatchlist()
+        testMode = loaded == null
+        val list = loaded ?: org.silbato.core.Watchlist.combine(emptyList())
         matcher = PlateMatcher(list, settings.nearMatching)
         listSize = list.size()
         exportCount = store.pendingMatches(settings.retentionHours).size
@@ -190,7 +194,8 @@ class ScanActivity : AppCompatActivity() {
 
     /** "12 seen · 0 to export · 3 on list". Tap the line for frames, speed and any reader errors. */
     private fun idleStatus(): String {
-        val short = "${platesSeen.get()} seen · $exportCount to export · $listSize on list"
+        val short = if (testMode) "TEST SCAN · ${platesSeen.get()} seen · load a list for real matching"
+                    else "${platesSeen.get()} seen · $exportCount to export · $listSize on list"
         val errors = if (readErrors.get() > 0) "\nReader error: $lastError" else ""
         if (!showDetails) return short + errors
         val fps = if (emaFrameMs > 0f) "%.1f fps (%d ms: find %d, read %d) %s".format(1000f / emaFrameMs, emaWorkMs.toInt(), emaDetMs.toInt(), emaReadMs.toInt(), reader?.engine ?: "") else "starting"
@@ -441,7 +446,7 @@ class ScanActivity : AppCompatActivity() {
      */
     private fun runSelfTest() {
         val r = reader ?: run { status.text = "Self-test: plate models missing"; return }
-        val target = store.loadWatchlist()?.entries?.firstOrNull() ?: return
+        val target = store.loadWatchlist()?.entries?.firstOrNull()?.plate ?: "TEST123"
         statusLocked = true; status.text = "Self-test running..."
         analysisExecutor.execute {
             val bmp = Bitmap.createBitmap(640, 200, Bitmap.Config.ARGB_8888)
@@ -450,7 +455,7 @@ class ScanActivity : AppCompatActivity() {
                 val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                     color = Color.BLACK; typeface = Typeface.DEFAULT_BOLD; textSize = 120f; textAlign = Paint.Align.CENTER
                 }
-                drawText(target.plate, 320f, 140f, p)
+                drawText(target, 320f, 140f, p)
             }
             val read = runCatching { r.readCrop(bmp) }.getOrNull()
             bmp.recycle()
@@ -458,6 +463,7 @@ class ScanActivity : AppCompatActivity() {
             main.post {
                 status.text = when {
                     read == null -> "Self-test: could not read the test plate"
+                    testMode -> "Self-test: read \"${read.text}\" (test scan, no list to match)"
                     match == null -> "Self-test: read \"${read.text}\" but it did not match the list"
                     else -> "Self-test passed: read \"${read.text}\", matched the list"
                 }

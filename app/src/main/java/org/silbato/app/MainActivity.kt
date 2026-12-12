@@ -41,6 +41,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var store: Store
     private lateinit var status: TextView
     private lateinit var pendingBtn: Button
+    private lateinit var startBtn: Button
     private lateinit var exportBtn: Button
     private lateinit var listsBox: LinearLayout
 
@@ -79,12 +80,12 @@ class MainActivity : AppCompatActivity() {
         col.addView(button("Add a list (CSV or Excel)") {
             pickFile.launch(arrayOf("text/*", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "application/octet-stream"))
         })
-        col.addView(button("Start scanning") {
-            if (store.loadWatchlist() == null) { toast("Add a list and turn it on first"); return@button }
+        startBtn = button("Start scanning") {
             val perms = mutableListOf(Manifest.permission.CAMERA)
             if (settings.locationPolicy != LocationPolicy.NONE) perms += Manifest.permission.ACCESS_FINE_LOCATION
             permissions.launch(perms.toTypedArray())
-        })
+        }
+        col.addView(startBtn)
         pendingBtn = button("") { sendPending() }
         col.addView(pendingBtn)
         exportBtn = button("") { exportPending() }
@@ -141,10 +142,11 @@ class MainActivity : AppCompatActivity() {
         val active = lists.filter { it.active }
         val merged = runCatching { store.loadWatchlist() }.getOrNull()
         status.text = when {
-            lists.isEmpty() -> "No lists yet. Add a spreadsheet to begin."
-            merged == null -> "${lists.size} list(s), none turned on."
+            lists.isEmpty() -> "No list loaded. You can run a test scan, which counts plates but can't match anything. To scan for real, add a spreadsheet."
+            merged == null -> "${lists.size} list(s), none turned on. Test scan only until you turn one on."
             else -> "${merged.size()} plates active from ${active.size} of ${lists.size} list(s)."
         }
+        startBtn.text = if (merged == null) "Test scan (no list loaded)" else "Start scanning"
         val pending = store.pendingMatches(settings.retentionHours)
         pendingBtn.text = "Send ${pending.size} pending match(es) to verifier"
         pendingBtn.visibility = if (pending.isEmpty()) View.GONE else View.VISIBLE
