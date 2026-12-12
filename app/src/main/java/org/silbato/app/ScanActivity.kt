@@ -17,13 +17,16 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.util.TypedValue
+import android.view.MotionEvent
 import android.view.Gravity
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
+import androidx.camera.core.Camera
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
@@ -55,13 +58,14 @@ class ScanActivity : AppCompatActivity() {
     private lateinit var matcher: PlateMatcher
     private lateinit var banner: TextView
     private lateinit var status: TextView
-    private lateinit var overlay: PlateOverlay
+    private lateinit var plateOverlay: PlateOverlay
     private var reader: PlateReader? = null
     private val tracker = SightingTracker(SightingTracker.Config())
     private val analysisExecutor = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
     @Volatile private var lastLocation: Location? = null
     private var listSize = 0
+    private var camera: Camera? = null
 
     private fun dp(v: Int) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), resources.displayMetrics).toInt()
     private val scrim = Color.argb(150, 0, 0, 0)
@@ -76,7 +80,11 @@ class ScanActivity : AppCompatActivity() {
         listSize = list.size()
 
         val preview = PreviewView(this).apply { scaleType = PreviewView.ScaleType.FILL_CENTER }
-        overlay = PlateOverlay(this)
+        plateOverlay = PlateOverlay(this)
+        preview.setOnTouchListener { _, e ->
+            if (e.action == MotionEvent.ACTION_UP) focusAt(preview, e.x, e.y)
+            true
+        }
 
         // Controls layer: padded by system bars and the camera cutout so nothing is clipped.
         val controls = FrameLayout(this)
@@ -96,6 +104,7 @@ class ScanActivity : AppCompatActivity() {
 
         val side = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         side.addView(sideButton("Stop") { finish() })
+        side.addView(sideButton("Auto focus") { releaseFocus() })
         side.addView(sideButton("Self-test") { runSelfTest() })
         controls.addView(side, FrameLayout.LayoutParams(-2, -2, Gravity.END or Gravity.CENTER_VERTICAL))
 
@@ -107,7 +116,7 @@ class ScanActivity : AppCompatActivity() {
         controls.addView(banner, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
 
         setContentView(FrameLayout(this).apply {
-            addView(preview); addView(overlay); addView(controls)
+            addView(preview); addView(plateOverlay); addView(controls)
         })
 
         reader = runCatching { OnnxPlateReader(this) }.getOrElse {
@@ -139,8 +148,29 @@ class ScanActivity : AppCompatActivity() {
                 .build()
             analysis.setAnalyzer(analysisExecutor, ::analyze)
             provider.unbindAll()
-            provider.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, preview, analysis)
+            camera = provider.bindToLifecycle(this, CameraSelector.DEFAULT_BACK_CAMERA, preview, analysis)
         }, ContextCompat.getMainExecutor(this))
+    }
+
+    /** Tap to focus and hold: lock focus on the road so the dashboard doesn't steal it. */
+    private fun focusAt(view: PreviewView, x: Float, y: Float) {
+        val cam = camera ?: return
+        val point = view.meteringPointFactory.createPoint(x, y)
+        val action = FocusMeteringAction.Builder(point, FocusMeteringAction.FLAG_AF or FocusMeteringAction.FLAG_AE)
+            .disableAutoCancel() // stays locked until "Auto focus" is pressed
+            .build()
+        cam.cameraControl.startFocusAndMetering(action)
+        flash("Focus locked here. Tap Auto focus to release.")
+    }
+
+    private fun releaseFocus() {
+        camera?.cameraControl?.cancelFocusAndMetering()
+        flash("Auto focus on")
+    }
+
+    private fun flash(msg: String) {
+        status.text = msg
+        main.postDelayed({ status.text = idleStatus() }, 3000)
     }
 
     private fun analyze(image: ImageProxy) {
@@ -168,7 +198,7 @@ class ScanActivity : AppCompatActivity() {
             boxes.add(PlateOverlay.Box(RectF(read.box), match != null))
             if (match != null && tracker.offer(match, read.confidence, now)) main.post { raise(match, now) }
         }
-        overlay.update(w, h, boxes)
+        plateOverlay.update(w, h, boxes)
     }
 
     private fun raise(m: PlateMatcher.Match, now: Long, saveReport: Boolean = true) {
