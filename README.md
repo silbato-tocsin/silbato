@@ -14,7 +14,7 @@ An Android app for rapid-response networks. Mount a phone on the dash, load your
 
 ## Privacy rules
 
-**Fixed, not a setting:** plates that don't match the list are never saved, logged, counted, or sent. A camera frame lives in memory for one analysis pass and is discarded.
+**Fixed, not a setting:** plates that don't match the list are never saved, logged, or sent. The scan screen shows a live count of plates seen so you can tell scanning works; it counts boxes, not plates, lives in memory, and resets whenever you leave the screen. A camera frame lives in memory for one analysis pass and is discarded.
 
 **Adjustable per network:**
 

@@ -4,7 +4,7 @@ Silbato uses two small open models, the same pair the `fast-alpr` Python project
 
 | Stage | Model | Project |
 |---|---|---|
-| Find plates in the frame | `yolo-v9-t-384-license-plate-end2end` (ONNX) | open-image-models (ankandrew) |
+| Find plates in the frame | `yolo-v9-t-640-license-plate-end2end` (ONNX) | open-image-models (ankandrew) |
 | Read the characters | a global `fast-plate-ocr` model (ONNX) | fast-plate-ocr (ankandrew) |
 
 Model weights are not committed to this repo. Check each model's license before redistributing an APK that bundles them.

@@ -10,6 +10,7 @@ import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
 import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
@@ -30,6 +31,9 @@ import androidx.camera.core.FocusMeteringAction
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
+import androidx.camera.core.resolutionselector.ResolutionSelector
+import androidx.camera.core.resolutionselector.ResolutionStrategy
+import android.util.Size
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.core.content.ContextCompat
@@ -40,6 +44,7 @@ import org.silbato.core.MatchReport
 import org.silbato.core.PlateMatcher
 import org.silbato.core.SightingTracker
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Live scanning screen. Mount the phone facing the road; no interaction is needed while driving.
@@ -67,8 +72,20 @@ class ScanActivity : AppCompatActivity() {
     private var listSize = 0
     private var camera: Camera? = null
 
+    // On-screen scan counters. In memory only, reset every time the scan screen opens, never written anywhere.
+    // "Plates seen" counts distinct boxes (a box that doesn't overlap any box from the previous frames),
+    // so it says nothing about which plates they were.
+    private val framesSeen = AtomicInteger()
+    private val platesSeen = AtomicInteger()
+    private val readErrors = AtomicInteger()
+    @Volatile private var lastError = ""
+    private var prevBoxes: List<RectF> = emptyList()
+    private var prevAt = 0L
+    private var lastStatusAt = 0L
+    private var statusLocked = false
+
     private fun dp(v: Int) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), resources.displayMetrics).toInt()
-    private val scrim = Color.argb(150, 0, 0, 0)
+    private val scrim = Color.argb(70, 0, 0, 0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -95,7 +112,7 @@ class ScanActivity : AppCompatActivity() {
         }
 
         status = TextView(this).apply {
-            setTextColor(Color.WHITE); setBackgroundColor(scrim)
+            setTextColor(Color.WHITE); setBackgroundColor(scrim); setShadowLayer(4f, 0f, 0f, Color.BLACK)
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
             setPadding(dp(12), dp(8), dp(12), dp(8))
             text = idleStatus()
@@ -127,14 +144,24 @@ class ScanActivity : AppCompatActivity() {
         startLocation()
     }
 
-    private fun idleStatus() = "Scanning  ·  $listSize plates on list  ·  non-matches are never saved"
+    private fun idleStatus(): String {
+        val base = "Scanning · ${framesSeen.get()} frames · ${platesSeen.get()} plates seen · $listSize on list"
+        return if (readErrors.get() > 0) "$base\nReader errors: ${readErrors.get()} ($lastError)" else base
+    }
 
+    /** Mostly see-through button: faint dark tint, thin light outline, text shadow for legibility. */
     private fun sideButton(label: String, onClick: () -> Unit) = Button(this).apply {
         text = label; setTextColor(Color.WHITE); isAllCaps = false
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 16f)
-        setBackgroundColor(scrim)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+        setShadowLayer(4f, 0f, 0f, Color.BLACK)
+        background = GradientDrawable().apply {
+            setColor(Color.argb(40, 0, 0, 0))
+            setStroke(dp(1), Color.argb(120, 255, 255, 255))
+            cornerRadius = dp(10).toFloat()
+        }
+        stateListAnimator = null
         setOnClickListener { onClick() }
-        layoutParams = LinearLayout.LayoutParams(dp(120), dp(52)).apply { bottomMargin = dp(12) }
+        layoutParams = LinearLayout.LayoutParams(dp(104), dp(44)).apply { bottomMargin = dp(10) }
     }
 
     private fun startCamera(previewView: PreviewView) {
@@ -143,6 +170,10 @@ class ScanActivity : AppCompatActivity() {
             val provider = future.get()
             val preview = Preview.Builder().build().also { it.surfaceProvider = previewView.surfaceProvider }
             val analysis = ImageAnalysis.Builder()
+                // 1280x720 gives distant plates more pixels than the 640x480 default.
+                .setResolutionSelector(ResolutionSelector.Builder()
+                    .setResolutionStrategy(ResolutionStrategy(Size(1280, 720), ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER))
+                    .build())
                 .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                 .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
                 .build()
@@ -168,9 +199,10 @@ class ScanActivity : AppCompatActivity() {
         flash("Auto focus on")
     }
 
-    private fun flash(msg: String) {
+    private fun flash(msg: String, millis: Long = 3000) {
+        statusLocked = true
         status.text = msg
-        main.postDelayed({ status.text = idleStatus() }, 3000)
+        main.postDelayed({ statusLocked = false; status.text = idleStatus() }, millis)
     }
 
     private fun analyze(image: ImageProxy) {
@@ -184,21 +216,43 @@ class ScanActivity : AppCompatActivity() {
                 Matrix().apply { postRotate(rotation.toFloat()) }, true)
             frame.recycle(); frame = rotated
         }
-        val reads = runCatching { r.read(frame) }.getOrDefault(emptyList())
+        val reads = try { r.read(frame) } catch (t: Throwable) {
+            readErrors.incrementAndGet(); lastError = (t.message ?: t.javaClass.simpleName).take(60); emptyList()
+        }
         val w = frame.width; val h = frame.height
         frame.recycle() // the frame itself is never written anywhere
         val now = System.currentTimeMillis()
+        framesSeen.incrementAndGet()
 
         val boxes = ArrayList<PlateOverlay.Box>(reads.size)
+        val rects = ArrayList<RectF>(reads.size)
         for (read in reads) {
             // FIXED PRIVACY RULE: a read that does not match the watchlist is drawn as a bare bracket
-            // for half a second and then forgotten. Its text is not logged, counted, stored, or sent.
-            // Do not add any branch that keeps it.
+            // for half a second and then forgotten. Its text is not logged, stored, or sent.
+            // The on-screen counter above only counts boxes, never text. Do not add any branch that keeps it.
             val match = matcher.match(read.text)
-            boxes.add(PlateOverlay.Box(RectF(read.box), match != null))
+            val rect = RectF(read.box)
+            rects.add(rect)
+            boxes.add(PlateOverlay.Box(rect, match != null))
             if (match != null && tracker.offer(match, read.confidence, now)) main.post { raise(match, now) }
         }
+        // A box that overlaps nothing from the last second counts as a newly seen plate.
+        val recent = if (now - prevAt < 1000) prevBoxes else emptyList()
+        for (r2 in rects) if (recent.none { overlapRatio(it, r2) > 0.2f }) platesSeen.incrementAndGet()
+        if (rects.isNotEmpty()) { prevBoxes = rects; prevAt = now }
         plateOverlay.update(w, h, boxes)
+        if (now - lastStatusAt > 400) {
+            lastStatusAt = now
+            main.post { if (!statusLocked && reader != null) status.text = idleStatus() }
+        }
+    }
+
+    private fun overlapRatio(a: RectF, b: RectF): Float {
+        val l = maxOf(a.left, b.left); val t = maxOf(a.top, b.top)
+        val r = minOf(a.right, b.right); val bt = minOf(a.bottom, b.bottom)
+        if (r <= l || bt <= t) return 0f
+        val inter = (r - l) * (bt - t)
+        return inter / (a.width() * a.height() + b.width() * b.height() - inter)
     }
 
     private fun raise(m: PlateMatcher.Match, now: Long, saveReport: Boolean = true) {
@@ -223,7 +277,7 @@ class ScanActivity : AppCompatActivity() {
     private fun runSelfTest() {
         val r = reader ?: run { status.text = "Self-test: plate models missing"; return }
         val target = store.loadWatchlist()?.entries?.firstOrNull() ?: return
-        status.text = "Self-test running..."
+        statusLocked = true; status.text = "Self-test running..."
         analysisExecutor.execute {
             val bmp = Bitmap.createBitmap(640, 200, Bitmap.Config.ARGB_8888)
             Canvas(bmp).apply {
@@ -243,7 +297,7 @@ class ScanActivity : AppCompatActivity() {
                     else -> "Self-test passed: read \"${read.text}\", matched the list"
                 }
                 if (match != null) raise(match, System.currentTimeMillis(), saveReport = false)
-                main.postDelayed({ status.text = idleStatus() }, 6000)
+                main.postDelayed({ statusLocked = false; status.text = idleStatus() }, 6000)
             }
         }
     }

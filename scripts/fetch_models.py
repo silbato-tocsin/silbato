@@ -16,7 +16,7 @@ ASSETS = pathlib.Path(__file__).resolve().parent.parent / "app" / "src" / "main"
 
 def main() -> None:
     p = argparse.ArgumentParser()
-    p.add_argument("--detector", default="yolo-v9-t-384-license-plate-end2end")
+    p.add_argument("--detector", default="yolo-v9-t-640-license-plate-end2end")
     p.add_argument("--ocr-model", default="cct-xs-v2-global-model")
     args = p.parse_args()
     ASSETS.mkdir(parents=True, exist_ok=True)

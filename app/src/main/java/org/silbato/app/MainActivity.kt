@@ -15,6 +15,8 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import org.silbato.core.ColumnDetector
 import org.silbato.core.ColumnMapping
 import org.silbato.core.LocationPolicy
@@ -50,7 +52,7 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         settings = Settings(this); store = Store(this)
 
-        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(40, 60, 40, 40) }
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(48, 32, 48, 48) }
         col.addView(TextView(this).apply { text = "Silbato"; textSize = 30f })
         status = TextView(this).apply { setPadding(0, 16, 0, 24) }
         col.addView(status)
@@ -95,7 +97,15 @@ class MainActivity : AppCompatActivity() {
                 .setNegativeButton("Cancel", null).show()
         })
 
-        setContentView(ScrollView(this).apply { addView(col) })
+        setContentView(ScrollView(this).apply {
+            addView(col)
+            // Keep the title and buttons clear of the status bar, camera cutout and nav bar.
+            ViewCompat.setOnApplyWindowInsetsListener(this) { v, insets ->
+                val i = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout())
+                v.setPadding(i.left, i.top, i.right, i.bottom)
+                insets
+            }
+        })
         refresh()
     }
 

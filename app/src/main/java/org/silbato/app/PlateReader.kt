@@ -32,7 +32,7 @@ interface PlateReader : AutoCloseable {
  * Model shapes and the character set come from app/src/main/assets/models/models.json so models can be
  * swapped without code changes. See docs/MODELS.md for how to fetch and convert them.
  *
- * Shapes verified against yolo-v9-t-384 and cct-xs-v2-global in Python. Not yet run on a device.
+ * Shapes verified against yolo-v9-t-640 and cct-xs-v2-global in Python. Not yet run on a device.
  */
 class OnnxPlateReader(context: Context) : PlateReader {
 
