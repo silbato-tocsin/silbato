@@ -81,6 +81,8 @@ class ScanActivity : AppCompatActivity() {
     private val framesSeen = AtomicInteger()
     private val platesSeen = AtomicInteger()
     private val readErrors = AtomicInteger()
+    private val matchesRaised = AtomicInteger()
+    private var showDetails = false
     @Volatile private var lastError = ""
     // Brief de-duplication memory: salted hashes of recently read plates, dropped after RECENT_MILLIS.
     // Lives in memory only and holds no plate text, just enough to avoid counting one plate many times.
@@ -101,7 +103,6 @@ class ScanActivity : AppCompatActivity() {
     private var lastFrameAt = 0L
     private var emaFrameMs = 0f
     private var emaWorkMs = 0f
-    private lateinit var detView: ImageView
     private lateinit var simpleImg: ImageView
     private lateinit var previewView: PreviewView
     @Volatile private var simpleOn = false
@@ -144,6 +145,7 @@ class ScanActivity : AppCompatActivity() {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
             setPadding(dp(12), dp(8), dp(12), dp(8))
             text = idleStatus()
+            setOnClickListener { showDetails = !showDetails; text = idleStatus() }
         }
         controls.addView(status, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.START))
 
@@ -157,16 +159,10 @@ class ScanActivity : AppCompatActivity() {
             flash(if (settings.boost) "Contrast boost on" else "Contrast boost off")
         }
         side.addView(boostBtn)
-        side.addView(sideButton("Detector view") { toggleDetectorView() })
         side.addView(sideButton("Simple view") { toggleSimpleView() })
         side.addView(sideButton("Auto focus") { releaseFocus() })
         side.addView(sideButton("Self-test") { runSelfTest() })
         controls.addView(side, FrameLayout.LayoutParams(-2, -2, Gravity.END or Gravity.CENTER_VERTICAL))
-
-        detView = ImageView(this).apply {
-            scaleType = ImageView.ScaleType.FIT_CENTER; setBackgroundColor(Color.argb(120, 0, 0, 0)); visibility = ImageView.GONE
-        }
-        controls.addView(detView, FrameLayout.LayoutParams(dp(180), dp(180), Gravity.BOTTOM or Gravity.START))
 
         banner = TextView(this).apply {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 30f); setTextColor(Color.WHITE); gravity = Gravity.CENTER
@@ -189,10 +185,13 @@ class ScanActivity : AppCompatActivity() {
         startLocation()
     }
 
+    /** "12 seen · 0 matched · 3 on list". Tap the line for frames, speed and any reader errors. */
     private fun idleStatus(): String {
-        val fps = if (emaFrameMs > 0f) " · ${"%.0f".format(1000f / emaFrameMs)} fps (${emaWorkMs.toInt()} ms)" else ""
-        val base = "Scanning · ${framesSeen.get()} frames · ${platesSeen.get()} plates seen · $listSize on list$fps"
-        return if (readErrors.get() > 0) "$base\nReader errors: ${readErrors.get()} ($lastError)" else base
+        val short = "${platesSeen.get()} seen · ${matchesRaised.get()} matched · $listSize on list"
+        val errors = if (readErrors.get() > 0) "\nReader error: $lastError" else ""
+        if (!showDetails) return short + errors
+        val fps = if (emaFrameMs > 0f) "%.0f fps (%d ms)".format(1000f / emaFrameMs, emaWorkMs.toInt()) else "starting"
+        return "$short\n${framesSeen.get()} frames · $fps$errors"
     }
 
     /** Mostly see-through button: faint dark tint, thin light outline, text shadow for legibility. */
@@ -240,14 +239,6 @@ class ScanActivity : AppCompatActivity() {
         flash("Focus locked here. Tap Auto focus to release.")
     }
 
-    /** Small inset showing exactly what the plate detector is fed (after Boost), so Boost can be judged by eye. */
-    private fun toggleDetectorView() {
-        val show = detView.visibility != ImageView.VISIBLE
-        detView.visibility = if (show) ImageView.VISIBLE else ImageView.GONE
-        reader?.debugSink = if (show) { bmp -> main.post { detView.setImageBitmap(bmp) } } else null
-        if (show) flash("Detector view, bottom left: what the plate finder sees")
-    }
-
     private fun toggleSimpleView() {
         settings.simpleView = !settings.simpleView
         setSimpleView(settings.simpleView)
@@ -261,21 +252,32 @@ class ScanActivity : AppCompatActivity() {
         simpleImg.visibility = if (on) ImageView.VISIBLE else ImageView.GONE
     }
 
+    /**
+     * Black-and-white copy of the frame being analyzed. With Boost on it gets the same brightness stretch and
+     * shadow lift the plate finder gets, so switching Boost changes this whole view.
+     */
     private fun publishSimple(frame: Bitmap) {
         val tw = 320; val th = (frame.height * tw / frame.width).coerceAtLeast(1)
         val small = Bitmap.createScaledBitmap(frame, tw, th, false)
         val px = IntArray(tw * th); small.getPixels(px, 0, tw, 0, 0, tw, th); small.recycle()
-        var lo = 255; var hi = 0
         val g = IntArray(px.size) {
             val p = px[it]
-            val v = (((p shr 16) and 0xFF) * 299 + ((p shr 8) and 0xFF) * 587 + (p and 0xFF) * 114) / 1000
-            if (v < lo) lo = v; if (v > hi) hi = v; v
+            (((p shr 16) and 0xFF) * 299 + ((p shr 8) and 0xFF) * 587 + (p and 0xFF) * 114) / 1000
         }
-        val range = maxOf(hi - lo, 1)
-        for (i in px.indices) {
-            val v = ((g[i] - lo) * 255 / range).coerceIn(0, 255)
-            px[i] = 0xFF000000.toInt() or (v shl 16) or (v shl 8) or v
+        var lut = IntArray(256) { it }
+        if (settings.boost) {
+            val hist = IntArray(256); for (v in g) hist[v]++
+            var acc = 0; var lo = 0; var hi = 255; var gotLo = false
+            for (i in 0..255) {
+                acc += hist[i]
+                if (!gotLo && acc >= g.size * 0.01) { lo = i; gotLo = true }
+                if (acc >= g.size * 0.995) { hi = i; break }
+            }
+            if (hi - lo < 90) { val c = (lo + hi) / 2; lo = (c - 45).coerceAtLeast(0); hi = (lo + 90).coerceAtMost(255) }
+            val range = maxOf(hi - lo, 1).toDouble()
+            lut = IntArray(256) { i -> (Math.pow(((i - lo) / range).coerceIn(0.0, 1.0), 0.8) * 255.0).toInt().coerceIn(0, 255) }
         }
+        for (i in px.indices) { val v = lut[g[i]]; px[i] = 0xFF000000.toInt() or (v shl 16) or (v shl 8) or v }
         val out = Bitmap.createBitmap(px, tw, th, Bitmap.Config.ARGB_8888)
         main.post { simpleImg.setImageBitmap(out) }
     }
@@ -414,6 +416,7 @@ class ScanActivity : AppCompatActivity() {
             banner.visibility = TextView.VISIBLE
             main.postDelayed({ banner.visibility = TextView.GONE }, 8000)
         }
+        if (saveReport) matchesRaised.incrementAndGet()
         if (saveReport && dest != AlertDestination.DRIVER) {
             val loc = lastLocation
             val report = MatchReport.text(m, now, settings.locationPolicy, loc?.latitude, loc?.longitude)

@@ -20,9 +20,6 @@ interface PlateReader : AutoCloseable {
     /** Contrast boost for dim or washed-out scenes. See OnnxPlateReader. */
     var boost: Boolean
 
-    /** When set, receives a small copy of the exact image the plate detector is given (after boost). */
-    var debugSink: ((Bitmap) -> Unit)?
-
     /** Stage 1 only: where plates are in the frame. Fast, so brackets can be drawn right away. */
     fun detectBoxes(frame: Bitmap): List<Rect>
 
@@ -92,7 +89,6 @@ class OnnxPlateReader(context: Context) : PlateReader {
         }
         val px = IntArray(detSize * detSize).also { boxed.getPixels(it, 0, detSize, 0, 0, detSize, detSize) }
         if (boost) boostDetectorPixels(px, padX, padY, w, h)
-        emitDebug(px)
         val area = detSize * detSize
         val buf = FloatBuffer.allocate(3 * area)
         for (i in 0 until area) {
@@ -122,16 +118,6 @@ class OnnxPlateReader(context: Context) : PlateReader {
     // ---- stage 2: OCR (NHWC uint8, fixed slots, softmax per slot over alphabet) ----
 
     @Volatile override var boost: Boolean = true
-    @Volatile override var debugSink: ((Bitmap) -> Unit)? = null
-
-    /** Downsample the detector's input to 160x160 for the on-screen inset. Skipped unless the inset is open. */
-    private fun emitDebug(px: IntArray) {
-        val sink = debugSink ?: return
-        val n = 160; val step = detSize / n
-        val out = IntArray(n * n) { i -> px[(i / n * step) * detSize + (i % n) * step] or 0xFF000000.toInt() }
-        sink(Bitmap.createBitmap(out, n, n, Bitmap.Config.ARGB_8888))
-    }
-
     /**
      * Reads the crop as captured, and (with boost on) also with its contrast stretched to the full range;
      * keeps whichever read is more confident. Stretching rescues dim and shaded plates but can amplify
