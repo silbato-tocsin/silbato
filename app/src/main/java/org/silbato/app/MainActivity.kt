@@ -3,6 +3,10 @@ package org.silbato.app
 import android.Manifest
 import android.app.AlertDialog
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
 import android.os.Bundle
 import android.provider.OpenableColumns
 import android.text.InputType
@@ -64,6 +68,84 @@ class MainActivity : AppCompatActivity() {
         return raw.substringBeforeLast('.').ifBlank { "List" }
     }
 
+    private val pickPhotos = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
+        if (uris.isNullOrEmpty()) return@registerForActivityResult
+        scanPhotos(uris)
+    }
+
+    /**
+     * Checks a batch of photos against the turned-on lists. Same fixed rule as live scanning: a plate that
+     * is not on the list is read, counted, and forgotten. Photos are never copied or kept; matches go to the
+     * pending queue as text (no location, since photos carry none here) for a human to verify.
+     */
+    private fun scanPhotos(uris: List<android.net.Uri>) {
+        val list = store.loadWatchlist()
+        val dialog = AlertDialog.Builder(this).setTitle("Checking photos")
+            .setMessage("Loading plate models...").setCancelable(false).create()
+        dialog.show()
+        Thread {
+            var photos = 0; var unreadable = 0; var platesRead = 0
+            val matched = LinkedHashMap<String, Store.PendingMatch>()
+            val summary: String = try {
+                val reader = OnnxPlateReader(this).also { it.boost = settings.boost }
+                val matcher = list?.let { org.silbato.core.PlateMatcher(it, settings.nearMatching) }
+                reader.use { r ->
+                    for ((i, uri) in uris.withIndex()) {
+                        runOnUiThread { dialog.setMessage("Photo ${i + 1} of ${uris.size}") }
+                        val bmp = decodePhoto(uri)
+                        if (bmp == null) { unreadable++; continue }
+                        photos++
+                        try {
+                            for (box in r.detectBoxes(bmp)) {
+                                val read = r.readBox(bmp, box)
+                                if (read.text.isEmpty() || read.confidence < 0.7f) continue
+                                platesRead++
+                                // Non-matching reads end here. Nothing about them is kept.
+                                val m = matcher?.match(read.text) ?: continue
+                                if (m.entry.plate in matched) continue
+                                val now = System.currentTimeMillis()
+                                val report = "Source: uploaded photo\n" + org.silbato.core.MatchReport.text(m, now, LocationPolicy.NONE, null, null)
+                                matched[m.entry.plate] = Store.PendingMatch(now, m.entry.plate, report, m.entry.listName,
+                                    m.entry.rawPlate, m.strength.name, "", m.entry.describe())
+                            }
+                        } finally { bmp.recycle() }
+                    }
+                }
+                matched.values.forEach { store.addMatch(it) }
+                val where = if (list == null) "\nNo list is turned on, so nothing could be matched." else
+                    "\n${matched.size} on the list. ${if (matched.isEmpty()) "" else "Waiting to export or send to your verifier."}"
+                "$photos photo(s) checked${if (unreadable > 0) " ($unreadable could not be opened)" else ""}.\n$platesRead plate(s) read.$where"
+            } catch (t: Throwable) {
+                "Stopped: ${t.message ?: t.javaClass.simpleName}"
+            }
+            runOnUiThread {
+                dialog.dismiss()
+                AlertDialog.Builder(this).setTitle("Photo check done").setMessage(summary)
+                    .setPositiveButton("OK", null).show()
+                refresh()
+            }
+        }.start()
+    }
+
+    /** Opens a photo upright and no larger than about 3200 px on its long side. */
+    private fun decodePhoto(uri: android.net.Uri): Bitmap? = runCatching {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+        var sample = 1
+        while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 3200) sample *= 2
+        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+        val raw = contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) } ?: return@runCatching null
+        val rotation = contentResolver.openInputStream(uri)?.use {
+            when (ExifInterface(it).getAttributeInt(ExifInterface.TAG_ORIENTATION, ExifInterface.ORIENTATION_NORMAL)) {
+                ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+                ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+                ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+                else -> 0f
+            }
+        } ?: 0f
+        if (rotation == 0f) raw else Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, Matrix().apply { postRotate(rotation) }, true).also { raw.recycle() }
+    }.getOrNull()
+
     private val permissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         startActivity(Intent(this, ScanActivity::class.java))
     }
@@ -86,6 +168,9 @@ class MainActivity : AppCompatActivity() {
             permissions.launch(perms.toTypedArray())
         }
         col.addView(startBtn)
+        col.addView(button("Check photos against the list") {
+            pickPhotos.launch(arrayOf("image/*"))
+        })
         pendingBtn = button("") { sendPending() }
         col.addView(pendingBtn)
         exportBtn = button("") { exportPending() }
