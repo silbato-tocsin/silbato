@@ -15,6 +15,24 @@ android {
         versionName = "0.1.0"
     }
 
+    // A fixed signing key lets each new build install over the previous one.
+    // The keystore comes from the build environment (a GitHub secret in CI) and is never committed.
+    // Without it, the build falls back to Android's random debug key.
+    val ksPath = System.getenv("SILBATO_KEYSTORE")
+    val ksPass = System.getenv("SILBATO_KEYSTORE_PASSWORD")
+    val fixedKey = !ksPath.isNullOrBlank() && !ksPass.isNullOrBlank() && file(ksPath).exists()
+    if (fixedKey) {
+        signingConfigs {
+            create("fixed") {
+                storeFile = file(ksPath!!)
+                storePassword = ksPass
+                keyAlias = "silbato"
+                keyPassword = ksPass
+            }
+        }
+        buildTypes.getByName("debug").signingConfig = signingConfigs.getByName("fixed")
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = true

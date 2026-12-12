@@ -35,8 +35,21 @@ jobs:
           pip install open-image-models "fast-plate-ocr[onnx]"
           python scripts/fetch_models.py
 
+      # If the repo has the SILBATO_KEYSTORE_B64 and SILBATO_KEYSTORE_PASSWORD secrets, sign with that fixed key
+      # so new builds install over old ones. Without them the build uses a random debug key.
       - name: Build debug APK
-        run: gradle :app:assembleDebug --stacktrace
+        env:
+          KS_B64: ${{ secrets.SILBATO_KEYSTORE_B64 }}
+          SILBATO_KEYSTORE_PASSWORD: ${{ secrets.SILBATO_KEYSTORE_PASSWORD }}
+        run: |
+          if [ -n "$KS_B64" ] && [ -n "$SILBATO_KEYSTORE_PASSWORD" ]; then
+            echo "$KS_B64" | base64 -d > "$RUNNER_TEMP/silbato.jks"
+            export SILBATO_KEYSTORE="$RUNNER_TEMP/silbato.jks"
+            echo "Signing with the fixed key"
+          else
+            echo "No fixed key configured; using the random debug key"
+          fi
+          gradle :app:assembleDebug --stacktrace
 
       - uses: actions/upload-artifact@v4
         with:
