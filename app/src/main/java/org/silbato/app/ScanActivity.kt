@@ -193,7 +193,7 @@ class ScanActivity : AppCompatActivity() {
         val short = "${platesSeen.get()} seen · $exportCount to export · $listSize on list"
         val errors = if (readErrors.get() > 0) "\nReader error: $lastError" else ""
         if (!showDetails) return short + errors
-        val fps = if (emaFrameMs > 0f) "%.1f fps (%d ms: find %d, read %d)".format(1000f / emaFrameMs, emaWorkMs.toInt(), emaDetMs.toInt(), emaReadMs.toInt()) else "starting"
+        val fps = if (emaFrameMs > 0f) "%.1f fps (%d ms: find %d, read %d) %s".format(1000f / emaFrameMs, emaWorkMs.toInt(), emaDetMs.toInt(), emaReadMs.toInt(), reader?.engine ?: "") else "starting"
         return "$short\n${framesSeen.get()} frames · $fps$errors"
     }
 
@@ -353,7 +353,8 @@ class ScanActivity : AppCompatActivity() {
         draw()
 
         // Stage 2: read each plate, then refresh the brackets with their colors.
-        for ((box, tr) in items) {
+        // Read the biggest (nearest) plates first, at most 6 per frame, so a busy road can't stall the loop.
+        for ((box, tr) in items.sortedByDescending { it.first.width() * it.first.height() }.take(6)) {
             val read = try { r.readBox(frame, box) } catch (t: Throwable) {
                 readErrors.incrementAndGet(); lastError = (t.message ?: t.javaClass.simpleName).take(60); PlateRead("", 0f, box)
             }

@@ -28,6 +28,9 @@ interface PlateReader : AutoCloseable {
 
     fun read(frame: Bitmap): List<PlateRead> = detectBoxes(frame).map { readBox(frame, it) }
 
+    /** Which engine runs the plate finder, for the status readout. */
+    val engine: String get() = "cpu"
+
     /** Read characters from an image that is already just a plate (used by the self-test). */
     fun readCrop(crop: Bitmap): PlateRead?
 }
@@ -54,7 +57,30 @@ class OnnxPlateReader(context: Context) : PlateReader {
         setIntraOpNumThreads(threads)
         setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
     }
-    private val detSession: OrtSession = env.createSession(context.assets.open("models/" + det.getString("file")).readBytes(), options(4))
+    private val detBytes = context.assets.open("models/" + det.getString("file")).readBytes()
+
+    /**
+     * Plate finder session. Tries the XNNPACK engine first (much faster convolutions on phone CPUs); if it is
+     * missing or fails a test run, quietly falls back to the plain CPU engine.
+     */
+    override var engine: String = "cpu"
+        private set
+    private val detSession: OrtSession = run {
+        val fast = runCatching {
+            val o = OrtSession.SessionOptions().apply {
+                setIntraOpNumThreads(1)
+                setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+                addXnnpack(mapOf("intra_op_num_threads" to "4"))
+            }
+            val sess = env.createSession(detBytes, o)
+            val size = det.getInt("input_size").toLong()
+            val buf = FloatBuffer.allocate(3 * (size * size).toInt())
+            val t = OnnxTensor.createTensor(env, buf, longArrayOf(1, 3, size, size))
+            sess.run(mapOf(sess.inputNames.first() to t)).close(); t.close()
+            sess
+        }.getOrNull()
+        if (fast != null) { engine = "xnnpack"; fast } else env.createSession(detBytes, options(4))
+    }
     private val ocrSession: OrtSession = env.createSession(context.assets.open("models/" + ocr.getString("file")).readBytes(), options(2))
 
     private val detSize = det.getInt("input_size")
@@ -174,7 +200,7 @@ class OnnxPlateReader(context: Context) : PlateReader {
         val img = Bitmap.createScaledBitmap(crop, ocrW, ocrH, true)
         val px = IntArray(ocrW * ocrH).also { img.getPixels(it, 0, ocrW, 0, 0, ocrW, ocrH) }
         val first = runOcr(px)
-        if (!boost || (first != null && first.second >= 0.97f)) return first
+        if (!boost || (first != null && first.second >= 0.9f)) return first
         val stretched = stretchedCopy(px)?.let { runOcr(it) }
         return listOfNotNull(first, stretched).maxByOrNull { it.second }
     }
