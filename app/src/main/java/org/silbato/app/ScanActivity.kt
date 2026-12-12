@@ -81,7 +81,7 @@ class ScanActivity : AppCompatActivity() {
     private val framesSeen = AtomicInteger()
     private val platesSeen = AtomicInteger()
     private val readErrors = AtomicInteger()
-    private val matchesRaised = AtomicInteger()
+    @Volatile private var exportCount = 0   // matches waiting on the phone to export, refreshed after each alert
     private var showDetails = false
     @Volatile private var lastError = ""
     // Brief de-duplication memory: salted hashes of recently read plates, dropped after RECENT_MILLIS.
@@ -118,6 +118,7 @@ class ScanActivity : AppCompatActivity() {
         val list = store.loadWatchlist() ?: run { finish(); return }
         matcher = PlateMatcher(list, settings.nearMatching)
         listSize = list.size()
+        exportCount = store.pendingMatches(settings.retentionHours).size
 
         val preview = PreviewView(this).apply { scaleType = PreviewView.ScaleType.FILL_CENTER }
         plateOverlay = PlateOverlay(this)
@@ -185,9 +186,9 @@ class ScanActivity : AppCompatActivity() {
         startLocation()
     }
 
-    /** "12 seen · 0 matched · 3 on list". Tap the line for frames, speed and any reader errors. */
+    /** "12 seen · 0 to export · 3 on list". Tap the line for frames, speed and any reader errors. */
     private fun idleStatus(): String {
-        val short = "${platesSeen.get()} seen · ${matchesRaised.get()} matched · $listSize on list"
+        val short = "${platesSeen.get()} seen · $exportCount to export · $listSize on list"
         val errors = if (readErrors.get() > 0) "\nReader error: $lastError" else ""
         if (!showDetails) return short + errors
         val fps = if (emaFrameMs > 0f) "%.0f fps (%d ms)".format(1000f / emaFrameMs, emaWorkMs.toInt()) else "starting"
@@ -416,7 +417,6 @@ class ScanActivity : AppCompatActivity() {
             banner.visibility = TextView.VISIBLE
             main.postDelayed({ banner.visibility = TextView.GONE }, 8000)
         }
-        if (saveReport) matchesRaised.incrementAndGet()
         if (saveReport && dest != AlertDestination.DRIVER) {
             val loc = lastLocation
             val report = MatchReport.text(m, now, settings.locationPolicy, loc?.latitude, loc?.longitude)
@@ -424,6 +424,7 @@ class ScanActivity : AppCompatActivity() {
                 settings.locationPolicy.format(loc.latitude, loc.longitude) else ""
             store.addMatch(Store.PendingMatch(now, m.entry.plate, report, m.entry.listName, m.entry.rawPlate,
                 m.strength.name, area, m.entry.describe()))
+            exportCount = store.pendingMatches(settings.retentionHours).size
         }
     }
 
