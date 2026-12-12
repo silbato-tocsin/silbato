@@ -20,7 +20,16 @@ interface PlateReader : AutoCloseable {
     /** Contrast boost for dim or washed-out scenes. See OnnxPlateReader. */
     var boost: Boolean
 
-    fun read(frame: Bitmap): List<PlateRead>
+    /** When set, receives a small copy of the exact image the plate detector is given (after boost). */
+    var debugSink: ((Bitmap) -> Unit)?
+
+    /** Stage 1 only: where plates are in the frame. Fast, so brackets can be drawn right away. */
+    fun detectBoxes(frame: Bitmap): List<Rect>
+
+    /** Stage 2: read the characters inside one detected box. `text` is empty if unreadable. */
+    fun readBox(frame: Bitmap, box: Rect): PlateRead
+
+    fun read(frame: Bitmap): List<PlateRead> = detectBoxes(frame).map { readBox(frame, it) }
 
     /** Read characters from an image that is already just a plate (used by the self-test). */
     fun readCrop(crop: Bitmap): PlateRead?
@@ -44,8 +53,12 @@ class OnnxPlateReader(context: Context) : PlateReader {
     private val det = cfg.getJSONObject("detector")
     private val ocr = cfg.getJSONObject("ocr")
 
-    private val detSession: OrtSession = env.createSession(context.assets.open("models/" + det.getString("file")).readBytes())
-    private val ocrSession: OrtSession = env.createSession(context.assets.open("models/" + ocr.getString("file")).readBytes())
+    private fun options(threads: Int) = OrtSession.SessionOptions().apply {
+        setIntraOpNumThreads(threads)
+        setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
+    }
+    private val detSession: OrtSession = env.createSession(context.assets.open("models/" + det.getString("file")).readBytes(), options(4))
+    private val ocrSession: OrtSession = env.createSession(context.assets.open("models/" + ocr.getString("file")).readBytes(), options(2))
 
     private val detSize = det.getInt("input_size")
     private val detThreshold = det.optDouble("score_threshold", 0.4).toFloat()
@@ -56,19 +69,19 @@ class OnnxPlateReader(context: Context) : PlateReader {
     private val padChar = ocr.getString("pad_char")[0]
     private val slots = ocr.getInt("max_slots")
 
-    /** Every detected plate. `text` is empty when a plate was found but the characters couldn't be read. */
-    override fun read(frame: Bitmap): List<PlateRead> =
-        detect(frame).map { box ->
-            val crop = Bitmap.createBitmap(frame, box.left, box.top, box.width(), box.height())
-            recognize(crop)?.let { (text, conf) -> PlateRead(text, conf, box) } ?: PlateRead("", 0f, box)
-        }
+    override fun readBox(frame: Bitmap, box: Rect): PlateRead {
+        val crop = Bitmap.createBitmap(frame, box.left, box.top, box.width(), box.height())
+        val r = recognize(crop)
+        crop.recycle()
+        return r?.let { (text, conf) -> PlateRead(text, conf, box) } ?: PlateRead("", 0f, box)
+    }
 
     override fun readCrop(crop: Bitmap): PlateRead? =
         recognize(crop)?.let { (text, conf) -> PlateRead(text, conf, Rect(0, 0, crop.width, crop.height)) }
 
     // ---- stage 1: detection (letterboxed square input, NCHW float 0..1, end-to-end NMS output) ----
 
-    private fun detect(frame: Bitmap): List<Rect> {
+    override fun detectBoxes(frame: Bitmap): List<Rect> {
         val scale = detSize.toFloat() / maxOf(frame.width, frame.height)
         val w = (frame.width * scale).toInt(); val h = (frame.height * scale).toInt()
         val padX = (detSize - w) / 2; val padY = (detSize - h) / 2
@@ -79,6 +92,7 @@ class OnnxPlateReader(context: Context) : PlateReader {
         }
         val px = IntArray(detSize * detSize).also { boxed.getPixels(it, 0, detSize, 0, 0, detSize, detSize) }
         if (boost) boostDetectorPixels(px, padX, padY, w, h)
+        emitDebug(px)
         val area = detSize * detSize
         val buf = FloatBuffer.allocate(3 * area)
         for (i in 0 until area) {
@@ -108,6 +122,15 @@ class OnnxPlateReader(context: Context) : PlateReader {
     // ---- stage 2: OCR (NHWC uint8, fixed slots, softmax per slot over alphabet) ----
 
     @Volatile override var boost: Boolean = true
+    @Volatile override var debugSink: ((Bitmap) -> Unit)? = null
+
+    /** Downsample the detector's input to 160x160 for the on-screen inset. Skipped unless the inset is open. */
+    private fun emitDebug(px: IntArray) {
+        val sink = debugSink ?: return
+        val n = 160; val step = detSize / n
+        val out = IntArray(n * n) { i -> px[(i / n * step) * detSize + (i % n) * step] or 0xFF000000.toInt() }
+        sink(Bitmap.createBitmap(out, n, n, Bitmap.Config.ARGB_8888))
+    }
 
     /**
      * Reads the crop as captured, and (with boost on) also with its contrast stretched to the full range;

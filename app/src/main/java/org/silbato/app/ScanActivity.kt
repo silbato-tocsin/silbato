@@ -8,6 +8,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.Paint
+import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -16,12 +17,14 @@ import android.location.LocationListener
 import android.location.LocationManager
 import android.os.Bundle
 import android.os.Handler
+import android.os.SystemClock
 import android.os.Looper
 import android.util.TypedValue
 import android.view.MotionEvent
 import android.view.Gravity
 import android.widget.Button
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.appcompat.app.AppCompatActivity
@@ -79,14 +82,29 @@ class ScanActivity : AppCompatActivity() {
     private val platesSeen = AtomicInteger()
     private val readErrors = AtomicInteger()
     @Volatile private var lastError = ""
-    private var prevBoxes: List<RectF> = emptyList()
-    private var prevAt = 0L
     // Brief de-duplication memory: salted hashes of recently read plates, dropped after RECENT_MILLIS.
     // Lives in memory only and holds no plate text, just enough to avoid counting one plate many times.
     private val recentReads = HashMap<Int, Long>()
     private val salt = java.util.Random().nextInt()
     private var lastStatusAt = 0L
     private var statusLocked = false
+
+    /** One plate followed across frames. Counted only once it has been seen in several frames. */
+    private class Track(var rect: RectF, var at: Long) {
+        val vel = FloatArray(4)          // edge speeds, frame px per ms
+        var hits = 1
+        var counted = false
+        var key: Int? = null             // salted hash of a confident read, never the text
+        var state = PlateOverlay.State.SEEN
+    }
+    private val tracks = ArrayList<Track>()
+    private var lastFrameAt = 0L
+    private var emaFrameMs = 0f
+    private var emaWorkMs = 0f
+    private lateinit var detView: ImageView
+    private lateinit var simpleImg: ImageView
+    private lateinit var previewView: PreviewView
+    @Volatile private var simpleOn = false
 
     private fun dp(v: Int) = TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), resources.displayMetrics).toInt()
     private val scrim = Color.argb(70, 0, 0, 0)
@@ -102,10 +120,16 @@ class ScanActivity : AppCompatActivity() {
 
         val preview = PreviewView(this).apply { scaleType = PreviewView.ScaleType.FILL_CENTER }
         plateOverlay = PlateOverlay(this)
-        preview.setOnTouchListener { _, e ->
+        previewView = preview
+        simpleImg = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.CENTER_CROP; setBackgroundColor(Color.BLACK); visibility = ImageView.GONE
+        }
+        val tapToFocus = android.view.View.OnTouchListener { _, e ->
             if (e.action == MotionEvent.ACTION_UP) focusAt(preview, e.x, e.y)
             true
         }
+        preview.setOnTouchListener(tapToFocus)
+        simpleImg.setOnTouchListener(tapToFocus)
 
         // Controls layer: padded by system bars and the camera cutout so nothing is clipped.
         val controls = FrameLayout(this)
@@ -133,9 +157,16 @@ class ScanActivity : AppCompatActivity() {
             flash(if (settings.boost) "Contrast boost on" else "Contrast boost off")
         }
         side.addView(boostBtn)
+        side.addView(sideButton("Detector view") { toggleDetectorView() })
+        side.addView(sideButton("Simple view") { toggleSimpleView() })
         side.addView(sideButton("Auto focus") { releaseFocus() })
         side.addView(sideButton("Self-test") { runSelfTest() })
         controls.addView(side, FrameLayout.LayoutParams(-2, -2, Gravity.END or Gravity.CENTER_VERTICAL))
+
+        detView = ImageView(this).apply {
+            scaleType = ImageView.ScaleType.FIT_CENTER; setBackgroundColor(Color.argb(120, 0, 0, 0)); visibility = ImageView.GONE
+        }
+        controls.addView(detView, FrameLayout.LayoutParams(dp(180), dp(180), Gravity.BOTTOM or Gravity.START))
 
         banner = TextView(this).apply {
             setTextSize(TypedValue.COMPLEX_UNIT_SP, 30f); setTextColor(Color.WHITE); gravity = Gravity.CENTER
@@ -145,7 +176,7 @@ class ScanActivity : AppCompatActivity() {
         controls.addView(banner, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
 
         setContentView(FrameLayout(this).apply {
-            addView(preview); addView(plateOverlay); addView(controls)
+            addView(preview); addView(simpleImg); addView(plateOverlay); addView(controls)
         })
 
         reader = runCatching { OnnxPlateReader(this) }.getOrElse {
@@ -153,12 +184,14 @@ class ScanActivity : AppCompatActivity() {
             null
         }
         reader?.boost = settings.boost
+        if (settings.simpleView) setSimpleView(true)
         startCamera(preview)
         startLocation()
     }
 
     private fun idleStatus(): String {
-        val base = "Scanning · ${framesSeen.get()} frames · ${platesSeen.get()} plates seen · $listSize on list"
+        val fps = if (emaFrameMs > 0f) " · ${"%.0f".format(1000f / emaFrameMs)} fps (${emaWorkMs.toInt()} ms)" else ""
+        val base = "Scanning · ${framesSeen.get()} frames · ${platesSeen.get()} plates seen · $listSize on list$fps"
         return if (readErrors.get() > 0) "$base\nReader errors: ${readErrors.get()} ($lastError)" else base
     }
 
@@ -174,7 +207,7 @@ class ScanActivity : AppCompatActivity() {
         }
         stateListAnimator = null
         setOnClickListener { onClick() }
-        layoutParams = LinearLayout.LayoutParams(dp(104), dp(44)).apply { bottomMargin = dp(10) }
+        layoutParams = LinearLayout.LayoutParams(dp(112), dp(38)).apply { bottomMargin = dp(6) }
     }
 
     private fun startCamera(previewView: PreviewView) {
@@ -207,6 +240,46 @@ class ScanActivity : AppCompatActivity() {
         flash("Focus locked here. Tap Auto focus to release.")
     }
 
+    /** Small inset showing exactly what the plate detector is fed (after Boost), so Boost can be judged by eye. */
+    private fun toggleDetectorView() {
+        val show = detView.visibility != ImageView.VISIBLE
+        detView.visibility = if (show) ImageView.VISIBLE else ImageView.GONE
+        reader?.debugSink = if (show) { bmp -> main.post { detView.setImageBitmap(bmp) } } else null
+        if (show) flash("Detector view, bottom left: what the plate finder sees")
+    }
+
+    private fun toggleSimpleView() {
+        settings.simpleView = !settings.simpleView
+        setSimpleView(settings.simpleView)
+        flash(if (settings.simpleView) "Simple view: black-and-white copy of what is analyzed" else "Live camera view")
+    }
+
+    /** Simple view shows the exact frame being analyzed, so brackets land on the plates with no lag. */
+    private fun setSimpleView(on: Boolean) {
+        simpleOn = on
+        previewView.visibility = if (on) android.view.View.INVISIBLE else android.view.View.VISIBLE
+        simpleImg.visibility = if (on) ImageView.VISIBLE else ImageView.GONE
+    }
+
+    private fun publishSimple(frame: Bitmap) {
+        val tw = 320; val th = (frame.height * tw / frame.width).coerceAtLeast(1)
+        val small = Bitmap.createScaledBitmap(frame, tw, th, false)
+        val px = IntArray(tw * th); small.getPixels(px, 0, tw, 0, 0, tw, th); small.recycle()
+        var lo = 255; var hi = 0
+        val g = IntArray(px.size) {
+            val p = px[it]
+            val v = (((p shr 16) and 0xFF) * 299 + ((p shr 8) and 0xFF) * 587 + (p and 0xFF) * 114) / 1000
+            if (v < lo) lo = v; if (v > hi) hi = v; v
+        }
+        val range = maxOf(hi - lo, 1)
+        for (i in px.indices) {
+            val v = ((g[i] - lo) * 255 / range).coerceIn(0, 255)
+            px[i] = 0xFF000000.toInt() or (v shl 16) or (v shl 8) or v
+        }
+        val out = Bitmap.createBitmap(px, tw, th, Bitmap.Config.ARGB_8888)
+        main.post { simpleImg.setImageBitmap(out) }
+    }
+
     private fun releaseFocus() {
         camera?.cameraControl?.cancelFocusAndMetering()
         flash("Auto focus on")
@@ -221,6 +294,7 @@ class ScanActivity : AppCompatActivity() {
     private fun analyze(image: ImageProxy) {
         val r = reader
         if (r == null) { image.close(); return }
+        val t0 = SystemClock.uptimeMillis()
         var frame = image.toBitmap()
         val rotation = image.imageInfo.rotationDegrees
         image.close()
@@ -229,47 +303,92 @@ class ScanActivity : AppCompatActivity() {
                 Matrix().apply { postRotate(rotation.toFloat()) }, true)
             frame.recycle(); frame = rotated
         }
-        val reads = try { r.read(frame) } catch (t: Throwable) {
+        val w = frame.width; val h = frame.height
+        if (simpleOn) publishSimple(frame)
+
+        // Stage 1: find plates and draw brackets straight away, before any text is read.
+        val found = try { r.detectBoxes(frame) } catch (t: Throwable) {
             readErrors.incrementAndGet(); lastError = (t.message ?: t.javaClass.simpleName).take(60); emptyList()
         }
-        val w = frame.width; val h = frame.height
-        frame.recycle() // the frame itself is never written anywhere
-        val now = System.currentTimeMillis()
-        framesSeen.incrementAndGet()
-
+        // Plates are wider than tall; drop boxes of other shapes and specks too small to read.
+        val plausible = found.filter { it.height() > 0 && it.width() / it.height().toFloat() in 1.3f..6.5f && it.width() >= 16 }
+        val now = SystemClock.uptimeMillis()
+        tracks.removeAll { now - it.at > 2000 }
         recentReads.values.removeAll { now - it > RECENT_MILLIS }
-        val boxes = ArrayList<PlateOverlay.Box>(reads.size)
-        val rects = ArrayList<RectF>(reads.size)
-        val recentBoxes = if (now - prevAt < 1500) prevBoxes else emptyList()
-        for (read in reads) {
+
+        // Follow each box from frame to frame so one plate stays one track.
+        val used = HashSet<Track>()
+        val items = ArrayList<Pair<Rect, Track>>(plausible.size)
+        for (box in plausible) {
+            val rect = RectF(box)
+            var best: Track? = null; var bestOv = 0.1f
+            for (t in tracks) {
+                if (t in used) continue
+                val age = minOf(now - t.at, 600L).toFloat()
+                val predicted = RectF(t.rect.left + t.vel[0] * age, t.rect.top + t.vel[1] * age,
+                    t.rect.right + t.vel[2] * age, t.rect.bottom + t.vel[3] * age)
+                val ov = overlapRatio(predicted, rect)
+                if (ov > bestOv) { bestOv = ov; best = t }
+            }
+            val tr = best?.also {
+                val dt = (now - it.at).toFloat()
+                if (dt in 1f..800f) {
+                    it.vel[0] = 0.5f * it.vel[0] + 0.5f * (rect.left - it.rect.left) / dt
+                    it.vel[1] = 0.5f * it.vel[1] + 0.5f * (rect.top - it.rect.top) / dt
+                    it.vel[2] = 0.5f * it.vel[2] + 0.5f * (rect.right - it.rect.right) / dt
+                    it.vel[3] = 0.5f * it.vel[3] + 0.5f * (rect.bottom - it.rect.bottom) / dt
+                }
+                it.rect = rect; it.at = now; it.hits++
+            } ?: Track(rect, now).also { tracks.add(it) }
+            used.add(tr); items.add(box to tr)
+        }
+        fun draw() = plateOverlay.update(w, h,
+            items.map { (b, t) -> PlateOverlay.Box(RectF(b), t.state, t.vel.copyOf()) }, t0)
+        draw()
+
+        // Stage 2: read each plate, then refresh the brackets with their colors.
+        for ((box, tr) in items) {
+            val read = try { r.readBox(frame, box) } catch (t: Throwable) {
+                readErrors.incrementAndGet(); lastError = (t.message ?: t.javaClass.simpleName).take(60); PlateRead("", 0f, box)
+            }
             // FIXED PRIVACY RULE: a read that does not match the watchlist is drawn as a bare bracket
-            // for half a second and then forgotten. Its text is not logged, stored, or sent. The only trace is
-            // a salted hash in recentReads for a few seconds so the on-screen count doesn't double count.
+            // and then forgotten. Its text is not logged, stored, or sent. The only trace is a salted hash
+            // in recentReads for a few seconds so the on-screen count doesn't double count.
             // Do not add any branch that keeps it longer.
-            val rect = RectF(read.box)
-            rects.add(rect)
             val readable = read.text.isNotEmpty()
             val match = if (readable) matcher.match(read.text) else null
-            val state = when {
+            val seen = when {
                 match != null -> PlateOverlay.State.LISTED
                 readable && read.confidence >= CLEAR_CONFIDENCE -> PlateOverlay.State.CLEAR
                 else -> PlateOverlay.State.SEEN
             }
-            boxes.add(PlateOverlay.Box(rect, state))
-            if (match != null && tracker.offer(match, read.confidence, now)) main.post { raise(match, now) }
-
-            // Count a plate once: it must not overlap a recent box AND (if readable) not match a recent read.
-            val sameSpot = recentBoxes.any { overlapRatio(it, rect) > 0.2f }
-            val key = if (readable) ("$salt:" + org.silbato.core.PlateNormalizer.canonical(
-                org.silbato.core.PlateNormalizer.normalize(read.text))).hashCode() else null
-            val sameText = key != null && recentReads.containsKey(key)
-            if (!sameSpot && !sameText) platesSeen.incrementAndGet()
-            if (key != null) recentReads[key] = now
+            if (seen.ordinal > tr.state.ordinal) tr.state = seen // colors only move up: yellow, green, red
+            if (match != null && tracker.offer(match, read.confidence, System.currentTimeMillis())) {
+                val nowWall = System.currentTimeMillis(); main.post { raise(match, nowWall) }
+            }
+            if (readable && read.confidence >= 0.6f) {
+                tr.key = ("$salt:" + org.silbato.core.PlateNormalizer.canonical(
+                    org.silbato.core.PlateNormalizer.normalize(read.text))).hashCode()
+            }
+            // Count a plate once: after it has been tracked across 3 frames (rules out one-frame false
+            // detections), and only if it isn't a plate that was already counted in the last few seconds.
+            if (!tr.counted && tr.hits >= 3) {
+                tr.counted = true
+                val k = tr.key
+                if (k == null || !recentReads.containsKey(k)) platesSeen.incrementAndGet()
+                if (k != null) recentReads[k] = now
+            } else if (tr.counted) tr.key?.let { recentReads[it] = now }
         }
-        if (rects.isNotEmpty()) { prevBoxes = rects; prevAt = now }
-        plateOverlay.update(w, h, boxes)
-        if (now - lastStatusAt > 400) {
-            lastStatusAt = now
+        frame.recycle() // the frame itself is never written anywhere
+        framesSeen.incrementAndGet()
+        draw()
+
+        val done = SystemClock.uptimeMillis()
+        if (lastFrameAt != 0L) emaFrameMs = if (emaFrameMs == 0f) (t0 - lastFrameAt).toFloat() else 0.8f * emaFrameMs + 0.2f * (t0 - lastFrameAt)
+        lastFrameAt = t0
+        emaWorkMs = if (emaWorkMs == 0f) (done - t0).toFloat() else 0.8f * emaWorkMs + 0.2f * (done - t0)
+        if (done - lastStatusAt > 400) {
+            lastStatusAt = done
             main.post { if (!statusLocked && reader != null) status.text = idleStatus() }
         }
     }

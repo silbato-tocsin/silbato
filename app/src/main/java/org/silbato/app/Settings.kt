@@ -33,6 +33,11 @@ class Settings(context: Context) {
         get() = prefs.getBoolean("boost", true)
         set(v) = prefs.edit().putBoolean("boost", v).apply()
 
+    /** Show a simplified black-and-white copy of the analyzed frame instead of the live camera image. */
+    var simpleView: Boolean
+        get() = prefs.getBoolean("simple_view", false)
+        set(v) = prefs.edit().putBoolean("simple_view", v).apply()
+
     /** Confirmed matches are deleted after this many hours. */
     var retentionHours: Int
         get() = prefs.getInt("retention_hours", 24)

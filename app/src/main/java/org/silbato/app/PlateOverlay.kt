@@ -16,13 +16,16 @@ import android.view.View
 class PlateOverlay(context: Context) : View(context) {
 
     enum class State { SEEN, CLEAR, LISTED }
-    data class Box(val rect: RectF, val state: State)
+    /** vel = how fast each edge is moving, in frame pixels per millisecond (left, top, right, bottom). */
+    data class Box(val rect: RectF, val state: State, val vel: FloatArray = FloatArray(4))
+    /** `at` is when the camera frame was captured, so boxes can be projected forward to where the plate is now. */
     private data class Stamped(val box: Box, val at: Long)
 
     private val live = mutableListOf<Stamped>()
     private var frameW = 0
     private var frameH = 0
-    private val ttlMillis = 500L
+    private val ttlMillis = 900L
+    private val maxProjectMillis = 600L
 
     // yellow = plate found, not read reliably yet; green = read, not on the list; red = on the list
     private val yellow = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -38,8 +41,8 @@ class PlateOverlay(context: Context) : View(context) {
     private val labelBg = Paint().apply { color = Color.argb(200, 200, 30, 30) }
 
     /** Called from the camera thread; boxes are in the coordinates of the (already rotated) frame. */
-    fun update(w: Int, h: Int, boxes: List<Box>) {
-        val now = SystemClock.uptimeMillis()
+    fun update(w: Int, h: Int, boxes: List<Box>, capturedAtUptime: Long) {
+        val now = capturedAtUptime
         synchronized(live) {
             frameW = w; frameH = h
             live.clear()
@@ -62,9 +65,11 @@ class PlateOverlay(context: Context) : View(context) {
         val dx = (width - fw * scale) / 2f
         val dy = (height - fh * scale) / 2f
         for (s in items) {
-            val r = s.box.rect
-            val x1 = r.left * scale + dx; val y1 = r.top * scale + dy
-            val x2 = r.right * scale + dx; val y2 = r.bottom * scale + dy
+            // Project the box forward by how old the frame is, so it sits where the plate is now.
+            val age = minOf(now - s.at, maxProjectMillis).toFloat()
+            val r = s.box.rect; val v = s.box.vel
+            val x1 = (r.left + v[0] * age) * scale + dx; val y1 = (r.top + v[1] * age) * scale + dy
+            val x2 = (r.right + v[2] * age) * scale + dx; val y2 = (r.bottom + v[3] * age) * scale + dy
             val len = minOf(x2 - x1, y2 - y1) * 0.3f
             val p = when (s.box.state) { State.LISTED -> red; State.CLEAR -> green; State.SEEN -> yellow }
             // four corner brackets
