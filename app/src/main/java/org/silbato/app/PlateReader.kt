@@ -78,16 +78,63 @@ class OnnxPlateReader(context: Context) : PlateReader {
 
     // ---- stage 1: detection (letterboxed square input, NCHW float 0..1, end-to-end NMS output) ----
 
+    /**
+     * A wide frame is searched as two overlapping square tiles (left and right), each shrunk to the
+     * detector's 640 input. That keeps far more of each plate's pixels than shrinking the whole wide
+     * frame, which is what lets plates a few car lengths away be found. Boxes from both tiles are merged.
+     */
     override fun detectBoxes(frame: Bitmap): List<Rect> {
-        val scale = detSize.toFloat() / maxOf(frame.width, frame.height)
-        val w = (frame.width * scale).toInt(); val h = (frame.height * scale).toInt()
+        val w = frame.width; val h = frame.height
+        val tiles = if (w > h * 5 / 4) listOf(Rect(0, 0, h, h), Rect(w - h, 0, w, h)) else listOf(Rect(0, 0, w, h))
+        val found = ArrayList<Pair<Rect, Float>>()
+        for (t in tiles) found += detectTile(frame, t)
+        return mergeBoxes(found)
+    }
+
+    private fun area(r: Rect) = r.width().toLong() * r.height()
+    private fun inter(a: Rect, b: Rect): Long {
+        val iw = minOf(a.right, b.right) - maxOf(a.left, b.left)
+        val ih = minOf(a.bottom, b.bottom) - maxOf(a.top, b.top)
+        return if (iw > 0 && ih > 0) iw.toLong() * ih else 0L
+    }
+
+    /** Drops the duplicate when one plate shows up in both tiles (or is cut off by a tile edge). */
+    private fun mergeBoxes(found: List<Pair<Rect, Float>>): List<Rect> {
+        val kept = ArrayList<Rect>()
+        for ((cand, _) in found.sortedByDescending { it.second }) {
+            var skip = false
+            val iter = kept.iterator()
+            while (iter.hasNext()) {
+                val k = iter.next()
+                val i = inter(cand, k).toDouble()
+                if (i == 0.0) continue
+                val iou = i / (area(cand) + area(k) - i)
+                if (i / area(cand) > 0.7) { skip = true; break }       // candidate sits inside a kept box
+                if (i / area(k) > 0.7) { iter.remove(); continue }        // kept box was a cut-off piece of this one
+                if (iou > 0.4) { skip = true; break }
+            }
+            if (!skip) kept += cand
+        }
+        return kept
+    }
+
+    private fun detectTile(frame: Bitmap, tile: Rect): List<Pair<Rect, Float>> {
+        val tw = tile.width(); val th = tile.height()
+        val src = if (tile.left == 0 && tile.top == 0 && tw == frame.width && th == frame.height) frame
+                  else Bitmap.createBitmap(frame, tile.left, tile.top, tw, th)
+        val scale = detSize.toFloat() / maxOf(tw, th)
+        val w = (tw * scale).toInt(); val h = (th * scale).toInt()
         val padX = (detSize - w) / 2; val padY = (detSize - h) / 2
         val boxed = Bitmap.createBitmap(detSize, detSize, Bitmap.Config.ARGB_8888)
+        val scaled = Bitmap.createScaledBitmap(src, w, h, true)
         Canvas(boxed).apply {
             drawColor(Color.rgb(114, 114, 114))
-            drawBitmap(Bitmap.createScaledBitmap(frame, w, h, true), padX.toFloat(), padY.toFloat(), null)
+            drawBitmap(scaled, padX.toFloat(), padY.toFloat(), null)
         }
+        if (scaled !== src) scaled.recycle()
+        if (src !== frame) src.recycle()
         val px = IntArray(detSize * detSize).also { boxed.getPixels(it, 0, detSize, 0, 0, detSize, detSize) }
+        boxed.recycle()
         if (boost) boostDetectorPixels(px, padX, padY, w, h)
         val area = detSize * detSize
         val buf = FloatBuffer.allocate(3 * area)
@@ -98,17 +145,17 @@ class OnnxPlateReader(context: Context) : PlateReader {
             buf.put(2 * area + i, (p and 0xFF) / 255f)
         }
         val input = OnnxTensor.createTensor(env, buf, longArrayOf(1, 3, detSize.toLong(), detSize.toLong()))
-        val boxes = mutableListOf<Rect>()
+        val boxes = mutableListOf<Pair<Rect, Float>>()
         detSession.run(mapOf(detSession.inputNames.first() to input)).use { out ->
             @Suppress("UNCHECKED_CAST")
             val rows = out[0].value as Array<FloatArray> // [N, 7] = batch, x1, y1, x2, y2, class, score
             for (r in rows) {
                 if (r[6] < detThreshold) continue
-                val x1 = ((r[1] - padX) / scale).toInt().coerceIn(0, frame.width - 1)
-                val y1 = ((r[2] - padY) / scale).toInt().coerceIn(0, frame.height - 1)
-                val x2 = ((r[3] - padX) / scale).toInt().coerceIn(x1 + 1, frame.width)
-                val y2 = ((r[4] - padY) / scale).toInt().coerceIn(y1 + 1, frame.height)
-                boxes += Rect(x1, y1, x2, y2)
+                val x1 = ((r[1] - padX) / scale).toInt().coerceIn(0, tw - 1)
+                val y1 = ((r[2] - padY) / scale).toInt().coerceIn(0, th - 1)
+                val x2 = ((r[3] - padX) / scale).toInt().coerceIn(x1 + 1, tw)
+                val y2 = ((r[4] - padY) / scale).toInt().coerceIn(y1 + 1, th)
+                boxes += Rect(x1 + tile.left, y1 + tile.top, x2 + tile.left, y2 + tile.top) to r[6]
             }
         }
         input.close()

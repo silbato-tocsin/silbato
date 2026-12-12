@@ -35,7 +35,7 @@ class Settings(context: Context) {
 
     /** Show a simplified black-and-white copy of the analyzed frame instead of the live camera image. */
     var simpleView: Boolean
-        get() = prefs.getBoolean("simple_view", false)
+        get() = prefs.getBoolean("simple_view", true)
         set(v) = prefs.edit().putBoolean("simple_view", v).apply()
 
     /** Confirmed matches are deleted after this many hours. */

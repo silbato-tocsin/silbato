@@ -103,6 +103,8 @@ class ScanActivity : AppCompatActivity() {
     private var lastFrameAt = 0L
     private var emaFrameMs = 0f
     private var emaWorkMs = 0f
+    private var emaDetMs = 0f
+    private var emaReadMs = 0f
     private lateinit var simpleImg: ImageView
     private lateinit var previewView: PreviewView
     @Volatile private var simpleOn = false
@@ -191,7 +193,7 @@ class ScanActivity : AppCompatActivity() {
         val short = "${platesSeen.get()} seen · $exportCount to export · $listSize on list"
         val errors = if (readErrors.get() > 0) "\nReader error: $lastError" else ""
         if (!showDetails) return short + errors
-        val fps = if (emaFrameMs > 0f) "%.0f fps (%d ms)".format(1000f / emaFrameMs, emaWorkMs.toInt()) else "starting"
+        val fps = if (emaFrameMs > 0f) "%.1f fps (%d ms: find %d, read %d)".format(1000f / emaFrameMs, emaWorkMs.toInt(), emaDetMs.toInt(), emaReadMs.toInt()) else "starting"
         return "$short\n${framesSeen.get()} frames · $fps$errors"
     }
 
@@ -216,9 +218,9 @@ class ScanActivity : AppCompatActivity() {
             val provider = future.get()
             val preview = Preview.Builder().build().also { it.surfaceProvider = previewView.surfaceProvider }
             val analysis = ImageAnalysis.Builder()
-                // 1280x720 gives distant plates more pixels than the 640x480 default.
+                // 1920x1080 gives distant plates many more pixels than the 640x480 default.
                 .setResolutionSelector(ResolutionSelector.Builder()
-                    .setResolutionStrategy(ResolutionStrategy(Size(1280, 720), ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER))
+                    .setResolutionStrategy(ResolutionStrategy(Size(1920, 1080), ResolutionStrategy.FALLBACK_RULE_CLOSEST_HIGHER_THEN_LOWER))
                     .build())
                 .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
                 .setOutputImageFormat(ImageAnalysis.OUTPUT_IMAGE_FORMAT_RGBA_8888)
@@ -315,7 +317,8 @@ class ScanActivity : AppCompatActivity() {
         }
         // Plates are wider than tall; drop boxes of other shapes and specks too small to read.
         val plausible = found.filter { it.height() > 0 && it.width() / it.height().toFloat() in 1.2f..7f && it.width() >= 12 }
-        val now = SystemClock.uptimeMillis()
+        val tDet = SystemClock.uptimeMillis()
+        val now = tDet
         tracks.removeAll { now - it.at > 3000 }
         recentReads.values.removeAll { now - it > RECENT_MILLIS }
 
@@ -382,6 +385,7 @@ class ScanActivity : AppCompatActivity() {
                 if (k != null) recentReads[k] = now
             } else if (tr.counted) tr.key?.let { recentReads[it] = now }
         }
+        val tRead = SystemClock.uptimeMillis()
         frame.recycle() // the frame itself is never written anywhere
         framesSeen.incrementAndGet()
         draw()
@@ -389,6 +393,8 @@ class ScanActivity : AppCompatActivity() {
         val done = SystemClock.uptimeMillis()
         if (lastFrameAt != 0L) emaFrameMs = if (emaFrameMs == 0f) (t0 - lastFrameAt).toFloat() else 0.8f * emaFrameMs + 0.2f * (t0 - lastFrameAt)
         lastFrameAt = t0
+        emaDetMs = if (emaDetMs == 0f) (tDet - t0).toFloat() else 0.8f * emaDetMs + 0.2f * (tDet - t0)
+        emaReadMs = if (emaReadMs == 0f) (tRead - tDet).toFloat() else 0.8f * emaReadMs + 0.2f * (tRead - tDet)
         emaWorkMs = if (emaWorkMs == 0f) (done - t0).toFloat() else 0.8f * emaWorkMs + 0.2f * (done - t0)
         if (done - lastStatusAt > 400) {
             lastStatusAt = done
