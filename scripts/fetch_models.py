@@ -1,7 +1,7 @@
 """Download the plate detector and OCR models and copy them into the Android assets folder.
 
 Usage:
-    pip install open-image-models fast-plate-ocr
+    pip install open-image-models "fast-plate-ocr[onnx]"
     python scripts/fetch_models.py [--ocr-model cct-xs-v2-global-model]
 
 Model names change between releases; if one is not found, list the available names with

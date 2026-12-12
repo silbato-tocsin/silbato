@@ -12,7 +12,7 @@ Model weights are not committed to this repo. Check each model's license before 
 ## Get them
 
 ```
-pip install fast-alpr open-image-models fast-plate-ocr
+pip install open-image-models "fast-plate-ocr[onnx]"
 python scripts/fetch_models.py
 ```
 

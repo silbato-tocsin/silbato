@@ -29,7 +29,7 @@ jobs:
 
       - name: Fetch plate models
         run: |
-          pip install open-image-models fast-plate-ocr
+          pip install open-image-models "fast-plate-ocr[onnx]"
           python scripts/fetch_models.py
 
       - name: Build debug APK
