@@ -314,7 +314,7 @@ class ScanActivity : AppCompatActivity() {
             readErrors.incrementAndGet(); lastError = (t.message ?: t.javaClass.simpleName).take(60); emptyList()
         }
         // Plates are wider than tall; drop boxes of other shapes and specks too small to read.
-        val plausible = found.filter { it.height() > 0 && it.width() / it.height().toFloat() in 1.3f..6.5f && it.width() >= 16 }
+        val plausible = found.filter { it.height() > 0 && it.width() / it.height().toFloat() in 1.2f..7f && it.width() >= 12 }
         val now = SystemClock.uptimeMillis()
         tracks.removeAll { now - it.at > 3000 }
         recentReads.values.removeAll { now - it > RECENT_MILLIS }

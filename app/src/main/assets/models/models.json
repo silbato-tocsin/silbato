@@ -4,7 +4,7 @@
     "file": "plate_detector.onnx",
     "source": "open-image-models: yolo-v9-t-640-license-plate-end2end",
     "input_size": 640,
-    "score_threshold": 0.25
+    "score_threshold": 0.18
   },
   "ocr": {
     "file": "plate_ocr.onnx",
