@@ -6,11 +6,13 @@ An Android app for rapid-response networks. Mount a phone on the dash, load your
 
 ## What it does
 
-1. **Load any spreadsheet.** CSV, TSV, semicolon-separated, or Excel (.xlsx). No required format. Silbato guesses which column holds plates (English or Spanish headers, or no headers at all), shows its guess, and you confirm or change it. Make, model, color, state, and notes columns are picked up when present. Plates are cleaned automatically, so `7abc 123` and `7ABC-123` are the same plate.
+1. **Load any spreadsheet, as many as you like.** Each one becomes a named list you can turn on or off; all active lists are checked together, and a match says which list it came from. Loading a file under an existing list's name saves it as a new version (the last 3 older versions are kept, with plates added and removed shown, and you can go back).
+    CSV, TSV, semicolon-separated, or Excel (.xlsx). No required format. Silbato guesses which column holds plates (English or Spanish headers, or no headers at all), shows its guess, and you confirm or change it. Make, model, color, state, and notes columns are picked up when present. Plates are cleaned automatically, so `7abc 123` and `7ABC-123` are the same plate.
 2. **Read plates on the phone.** A plate detector and a plate-reading model run fully on-device. No server, no account, and the app has no internet permission.
 3. **Match forgivingly.** Exact matches, matches where the camera confused look-alike characters (8/B, 0/O, 5/S, 2/Z, 6/G, 1/I/L), and optionally matches one character off.
 4. **Cut false alarms.** An alert needs either one very confident exact read or the same vehicle read in several frames within a few seconds. The same vehicle won't alert again for 10 minutes.
-5. **Alert.** A distinct sound, vibration pattern, and on-screen banner for the driver, and/or a report queued for a verifier, sent through Signal in one tap once parked or by a passenger.
+5. **Export.** Confirmed matches can be exported as CSV (time, list, listed plate, match type, rough area, listed vehicle, and a blank "verified" column for your own use). Only matches ever appear; the app can't export non-matching plates because it never has them. After exporting you're offered a one-tap clear.
+6. **Alert.** A distinct sound, vibration pattern, and on-screen banner for the driver, and/or a report queued for a verifier, sent through Signal in one tap once parked or by a passenger.
 
 ## Privacy rules
 

@@ -15,6 +15,9 @@
 | Driver alert | Sound + vibration + banner | No reading required while driving |
 | Name | Silbato | Community warning, not surveillance |
 | License | AGPL-3.0-only | Every version stays open, including hosted ones |
+| Multiple lists | Named lists, each on or off, all active lists checked together | Networks often keep separate lists by region or source |
+| Versions | Same name = new version; keep current plus 3 older; rollback; added/removed counts shown | Lists get corrected and refreshed |
+| Export | CSV of confirmed matches only; offer to clear after export | A longer match history on a phone is more to lose if seized |
 | Authorship | Pseudonymous; private repo first | Maintainer safety |
 
 ## Made while building (review these)
