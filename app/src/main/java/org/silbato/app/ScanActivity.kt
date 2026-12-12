@@ -298,7 +298,10 @@ class ScanActivity : AppCompatActivity() {
         if (saveReport && dest != AlertDestination.DRIVER) {
             val loc = lastLocation
             val report = MatchReport.text(m, now, settings.locationPolicy, loc?.latitude, loc?.longitude)
-            store.addMatch(Store.PendingMatch(now, m.entry.plate, report))
+            val area = if (loc != null && settings.locationPolicy != org.silbato.core.LocationPolicy.NONE)
+                settings.locationPolicy.format(loc.latitude, loc.longitude) else ""
+            store.addMatch(Store.PendingMatch(now, m.entry.plate, report, m.entry.listName, m.entry.rawPlate,
+                m.strength.name, area, m.entry.describe()))
         }
     }
 

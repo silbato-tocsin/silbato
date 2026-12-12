@@ -21,6 +21,7 @@ public final class MatchReport {
               .append(m.strength == PlateMatcher.Strength.CONFUSABLE ? "similar characters" : "one character off")
               .append(")\n");
         }
+        if (!m.entry.listName.isEmpty()) sb.append("List: ").append(m.entry.listName).append("\n");
         String desc = m.entry.describe();
         if (!desc.isEmpty()) sb.append("Listed vehicle: ").append(desc).append("\n");
         if (!m.entry.notes.isEmpty()) sb.append("List notes: ").append(m.entry.notes).append("\n");

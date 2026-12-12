@@ -4,10 +4,13 @@ import android.Manifest
 import android.app.AlertDialog
 import android.content.Intent
 import android.os.Bundle
+import android.provider.OpenableColumns
+import android.text.InputType
 import android.view.View
 import android.widget.ArrayAdapter
 import android.widget.Button
 import android.widget.CheckBox
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Spinner
@@ -20,9 +23,13 @@ import androidx.core.view.WindowInsetsCompat
 import org.silbato.core.ColumnDetector
 import org.silbato.core.ColumnMapping
 import org.silbato.core.LocationPolicy
+import org.silbato.core.MatchLog
 import org.silbato.core.SpreadsheetReader
 import org.silbato.core.Table
 import org.silbato.core.Watchlist
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /**
  * Home screen: load a spreadsheet, confirm which column holds plates, adjust settings,
@@ -34,6 +41,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var store: Store
     private lateinit var status: TextView
     private lateinit var pendingBtn: Button
+    private lateinit var exportBtn: Button
+    private lateinit var listsBox: LinearLayout
 
     private val pickFile = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@registerForActivityResult
@@ -41,7 +50,17 @@ class MainActivity : AppCompatActivity() {
         val table = runCatching { SpreadsheetReader.read(bytes, uri.lastPathSegment ?: "") }.getOrElse {
             toast("Couldn't read that file: ${it.message}"); return@registerForActivityResult
         }
-        confirmMapping(bytes, table, ColumnDetector.detect(table))
+        confirmMapping(bytes, table, ColumnDetector.detect(table), displayName(uri))
+    }
+
+    /** File name without its extension, used as the suggested list name. */
+    private fun displayName(uri: android.net.Uri): String {
+        val raw = runCatching {
+            contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) c.getString(0) else null
+            }
+        }.getOrNull() ?: uri.lastPathSegment ?: "List"
+        return raw.substringBeforeLast('.').ifBlank { "List" }
     }
 
     private val permissions = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
@@ -57,17 +76,23 @@ class MainActivity : AppCompatActivity() {
         status = TextView(this).apply { setPadding(0, 16, 0, 24) }
         col.addView(status)
 
-        col.addView(button("Load spreadsheet (CSV or Excel)") {
+        col.addView(button("Add a list (CSV or Excel)") {
             pickFile.launch(arrayOf("text/*", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "application/octet-stream"))
         })
         col.addView(button("Start scanning") {
-            if (store.loadWatchlist() == null) { toast("Load a spreadsheet first"); return@button }
+            if (store.loadWatchlist() == null) { toast("Add a list and turn it on first"); return@button }
             val perms = mutableListOf(Manifest.permission.CAMERA)
             if (settings.locationPolicy != LocationPolicy.NONE) perms += Manifest.permission.ACCESS_FINE_LOCATION
             permissions.launch(perms.toTypedArray())
         })
         pendingBtn = button("") { sendPending() }
         col.addView(pendingBtn)
+        exportBtn = button("") { exportPending() }
+        col.addView(exportBtn)
+
+        col.addView(section("Lists"))
+        listsBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        col.addView(listsBox)
 
         col.addView(section("Settings"))
         col.addView(label("Location attached to a match"))
@@ -92,7 +117,7 @@ class MainActivity : AppCompatActivity() {
 
         col.addView(section("Danger zone"))
         col.addView(button("Wipe everything now") {
-            AlertDialog.Builder(this).setMessage("Delete the watchlist and all pending matches?")
+            AlertDialog.Builder(this).setMessage("Delete every list, every saved version, and all pending matches?")
                 .setPositiveButton("Wipe") { _, _ -> store.wipeAll(); refresh(); toast("Wiped") }
                 .setNegativeButton("Cancel", null).show()
         })
@@ -112,15 +137,56 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() { super.onResume(); refresh() }
 
     private fun refresh() {
-        val list = runCatching { store.loadWatchlist() }.getOrNull()
-        status.text = if (list == null) "No list loaded." else "${list.size()} plates loaded."
+        val lists = store.lists()
+        val active = lists.filter { it.active }
+        val merged = runCatching { store.loadWatchlist() }.getOrNull()
+        status.text = when {
+            lists.isEmpty() -> "No lists yet. Add a spreadsheet to begin."
+            merged == null -> "${lists.size} list(s), none turned on."
+            else -> "${merged.size()} plates active from ${active.size} of ${lists.size} list(s)."
+        }
         val pending = store.pendingMatches(settings.retentionHours)
         pendingBtn.text = "Send ${pending.size} pending match(es) to verifier"
         pendingBtn.visibility = if (pending.isEmpty()) View.GONE else View.VISIBLE
+        exportBtn.text = "Export ${pending.size} match(es) as CSV"
+        exportBtn.visibility = if (pending.isEmpty()) View.GONE else View.VISIBLE
+
+        listsBox.removeAllViews()
+        if (lists.isEmpty()) listsBox.addView(TextView(this).apply { text = "None yet." })
+        val date = SimpleDateFormat("MMM d", Locale.getDefault())
+        for (info in lists) {
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            row.addView(CheckBox(this).apply {
+                text = "${info.name}\nv${info.current} · ${info.currentCount} plates · " +
+                        date.format(Date(info.versions.first { it.n == info.current }.at))
+                isChecked = info.active
+                setOnCheckedChangeListener { _, c -> store.setActive(info.id, c); refresh() }
+            }, LinearLayout.LayoutParams(0, -2, 1f))
+            row.addView(Button(this).apply { text = "Manage"; setOnClickListener { manage(info) } })
+            listsBox.addView(row)
+        }
+    }
+
+    /** Roll back to an older version, or delete the list. */
+    private fun manage(info: Store.ListInfo) {
+        val fmt = SimpleDateFormat("MMM d, HH:mm", Locale.getDefault())
+        val older = info.versions.filter { it.n != info.current }.sortedByDescending { it.n }
+        val labels = older.map { "Go back to v${it.n} (${fmt.format(Date(it.at))}, ${it.count} plates)" } + "Delete this list"
+        AlertDialog.Builder(this).setTitle("${info.name}  ·  now v${info.current}")
+            .setItems(labels.toTypedArray()) { _, which ->
+                if (which < older.size) {
+                    store.rollback(info.id, older[which].n); toast("${info.name} is now v${older[which].n}"); refresh()
+                } else {
+                    AlertDialog.Builder(this).setMessage("Delete \"${info.name}\" and all its saved versions?")
+                        .setPositiveButton("Delete") { _, _ -> store.deleteList(info.id); refresh() }
+                        .setNegativeButton("Cancel", null).show()
+                }
+            }
+            .setNegativeButton("Close", null).show()
     }
 
     /** Shows the detector's guess and lets the user change the plate column before saving. */
-    private fun confirmMapping(bytes: ByteArray, table: Table, guess: ColumnMapping) {
+    private fun confirmMapping(bytes: ByteArray, table: Table, guess: ColumnMapping, defaultName: String) {
         val cols = table.columnCount()
         val names = (0 until cols).map { c ->
             val head = if (guess.hasHeader) table.cell(0, c) else "Column ${c + 1}"
@@ -139,13 +205,18 @@ class MainActivity : AppCompatActivity() {
         box.addView(plateSpin)
         val headerBox = CheckBox(this).apply { text = "First row is a header"; isChecked = guess.hasHeader }
         box.addView(headerBox)
+        box.addView(label("List name (reuse a name to add a new version of that list)"))
+        val nameEdit = EditText(this).apply { setText(defaultName); inputType = InputType.TYPE_CLASS_TEXT; setSingleLine() }
+        box.addView(nameEdit)
 
         AlertDialog.Builder(this).setTitle("Confirm plate column").setView(box)
             .setPositiveButton("Import") { _, _ ->
                 val mapping = guess.withPlate(plateSpin.selectedItemPosition).withHeader(headerBox.isChecked)
-                val list = Watchlist.from(table, mapping)
-                store.saveWatchlist(bytes, mapping)
-                toast("Imported ${list.size()} plates" + if (list.skipped > 0) ", skipped ${list.skipped} blank or unreadable rows" else "")
+                val r = store.importList(nameEdit.text.toString(), bytes, mapping, table)
+                val skipped = if (r.skipped > 0) ", skipped ${r.skipped} blank or unreadable rows" else ""
+                toast(if (r.newVersionOfExisting)
+                    "\"${r.info.name}\" is now v${r.info.current}: ${r.added} added, ${r.removed} removed, ${r.total} plates$skipped"
+                else "Added \"${r.info.name}\": ${r.total} plates$skipped")
                 refresh()
             }
             .setNegativeButton("Cancel", null).show()
@@ -157,6 +228,19 @@ class MainActivity : AppCompatActivity() {
         val text = pending.joinToString("\n---\n") { it.report }
         Alerts(this).shareToVerifier(text, settings.verifierPackage)
         AlertDialog.Builder(this).setMessage("Did the message go out? Clear these matches from the phone?")
+            .setPositiveButton("Clear") { _, _ -> store.clearMatches(); refresh() }
+            .setNegativeButton("Keep", null).show()
+    }
+
+    /** CSV of confirmed matches only (never non-matching plates). Offers to clear them from the phone afterwards. */
+    private fun exportPending() {
+        val pending = store.pendingMatches(settings.retentionHours)
+        if (pending.isEmpty()) return
+        val csv = MatchLog.csv(pending.map {
+            MatchLog.Row(it.timeMillis, it.list, it.listedPlate, it.matchType, it.area, it.vehicle)
+        })
+        Alerts(this).shareToVerifier(csv, settings.verifierPackage)
+        AlertDialog.Builder(this).setMessage("Exported ${pending.size} match(es). Clear them from the phone now?")
             .setPositiveButton("Clear") { _, _ -> store.clearMatches(); refresh() }
             .setNegativeButton("Keep", null).show()
     }

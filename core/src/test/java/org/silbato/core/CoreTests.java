@@ -23,6 +23,8 @@ public final class CoreTests {
         matcherStrengths();
         trackerNeedsConsensus();
         locationPolicy();
+        multipleLists();
+        csvExport();
         if (args.length > 0) xlsxFile(Paths.get(args[0]));
         System.out.println(passed + " passed, " + failed + " failed");
         if (failed > 0) System.exit(1);
@@ -120,6 +122,30 @@ public final class CoreTests {
         double[] a = LocationPolicy.AREA.apply(36.974117, -122.030792);
         eq(36.97, a[0], "area rounds lat"); eq(-122.03, a[1], "area rounds lon");
         ok(LocationPolicy.NONE.apply(1, 1) == null, "none drops location");
+    }
+
+    static void multipleLists() {
+        Table a = SpreadsheetReader.readDelimited("plate,color\n8ABC123,white\n7XYZ889,black\n");
+        Table b = SpreadsheetReader.readDelimited("Placa,Marca\n7XYZ889,Ford\n4MNB771,Chevy\n");
+        Watchlist wa = Watchlist.from(a, ColumnDetector.detect(a), "Network A");
+        Watchlist wb = Watchlist.from(b, ColumnDetector.detect(b), "Red B");
+        Watchlist all = Watchlist.combine(java.util.Arrays.asList(wa, wb));
+        eq(3, all.size(), "combined list de-duplicates plates");
+        PlateMatcher pm = new PlateMatcher(all, true);
+        eq("Network A, Red B", pm.match("7XYZ889").entry.listName, "shared plate names both lists");
+        eq("Red B", pm.match("4MNB771").entry.listName, "single-list plate names its list");
+        Table b2 = SpreadsheetReader.readDelimited("Placa\n7XYZ889\n5NEW123\n6NEW456\n");
+        int[] d = Watchlist.diff(wb, Watchlist.from(b2, ColumnDetector.detect(b2), "Red B"));
+        eq(2, d[0], "diff: plates added"); eq(1, d[1], "diff: plates removed");
+    }
+
+    static void csvExport() {
+        java.util.List<MatchLog.Row> rows = new java.util.ArrayList<>();
+        rows.add(new MatchLog.Row(0L, "Net, A", "8ABC123", "EXACT", "36.97, -122.03", "=white \"Ford\""));
+        String csv = MatchLog.csv(rows);
+        ok(csv.startsWith("time_utc,list,listed_plate"), "csv header");
+        ok(csv.contains("1970-01-01T00:00:00Z,\"Net, A\",8ABC123"), "csv quoting and UTC time");
+        ok(csv.contains("\"'=white \"\"Ford\"\"\""), "csv defuses formulas and escapes quotes");
     }
 
     static void xlsxFile(Path p) throws Exception {
