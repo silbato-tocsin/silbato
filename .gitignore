@@ -1,0 +1,13 @@
+.gradle/
+build/
+local.properties
+*.iml
+.idea/
+captures/
+*.apk
+*.aab
+# Model weights are fetched separately (see docs/MODELS.md)
+app/src/main/assets/models/*.onnx
+# Never commit a real watchlist
+*.xlsx
+watchlist*.csv
