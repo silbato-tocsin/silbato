@@ -10,12 +10,13 @@ import android.view.View
 
 /**
  * Draws corner brackets over every plate the detector finds, so the driver can see scanning works.
- * White = plate seen, red = plate is on the list. No plate text is drawn for non-matches, and boxes
+ * Yellow = plate found but not read reliably, green = read and not on the list, red = on the list. No plate text is drawn for non-matches, and boxes
  * live in memory for about half a second only.
  */
 class PlateOverlay(context: Context) : View(context) {
 
-    data class Box(val rect: RectF, val matched: Boolean)
+    enum class State { SEEN, CLEAR, LISTED }
+    data class Box(val rect: RectF, val state: State)
     private data class Stamped(val box: Box, val at: Long)
 
     private val live = mutableListOf<Stamped>()
@@ -23,10 +24,14 @@ class PlateOverlay(context: Context) : View(context) {
     private var frameH = 0
     private val ttlMillis = 500L
 
-    private val white = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE; strokeWidth = 6f; color = Color.WHITE; strokeCap = Paint.Cap.ROUND
+    // yellow = plate found, not read reliably yet; green = read, not on the list; red = on the list
+    private val yellow = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE; strokeWidth = 8f; color = Color.rgb(255, 214, 0); strokeCap = Paint.Cap.ROUND
     }
-    private val red = Paint(white).apply { color = Color.rgb(255, 60, 60); strokeWidth = 9f }
+    private val green = Paint(yellow).apply { color = Color.rgb(60, 220, 90) }
+    private val red = Paint(yellow).apply { color = Color.rgb(255, 60, 60); strokeWidth = 11f }
+    // dark underlay so the brackets stay visible against bright sky and pale cars
+    private val outline = Paint(yellow).apply { color = Color.argb(170, 0, 0, 0); strokeWidth = 15f }
     private val label = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE; textSize = 38f; isFakeBoldText = true
     }
@@ -61,15 +66,17 @@ class PlateOverlay(context: Context) : View(context) {
             val x1 = r.left * scale + dx; val y1 = r.top * scale + dy
             val x2 = r.right * scale + dx; val y2 = r.bottom * scale + dy
             val len = minOf(x2 - x1, y2 - y1) * 0.3f
-            val p = if (s.box.matched) red else white
+            val p = when (s.box.state) { State.LISTED -> red; State.CLEAR -> green; State.SEEN -> yellow }
             // four corner brackets
-            canvas.drawLines(floatArrayOf(
+            val corners = floatArrayOf(
                 x1, y1, x1 + len, y1,  x1, y1, x1, y1 + len,
                 x2, y1, x2 - len, y1,  x2, y1, x2, y1 + len,
                 x1, y2, x1 + len, y2,  x1, y2, x1, y2 - len,
                 x2, y2, x2 - len, y2,  x2, y2, x2, y2 - len
-            ), p)
-            if (s.box.matched) {
+            )
+            canvas.drawLines(corners, outline)
+            canvas.drawLines(corners, p)
+            if (s.box.state == State.LISTED) {
                 val text = "LISTED"
                 val tw = label.measureText(text)
                 canvas.drawRect(x1, y1 - 52f, x1 + tw + 24f, y1 - 6f, labelBg)

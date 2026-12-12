@@ -53,10 +53,11 @@ class OnnxPlateReader(context: Context) : PlateReader {
     private val padChar = ocr.getString("pad_char")[0]
     private val slots = ocr.getInt("max_slots")
 
+    /** Every detected plate. `text` is empty when a plate was found but the characters couldn't be read. */
     override fun read(frame: Bitmap): List<PlateRead> =
-        detect(frame).mapNotNull { box ->
+        detect(frame).map { box ->
             val crop = Bitmap.createBitmap(frame, box.left, box.top, box.width(), box.height())
-            recognize(crop)?.let { (text, conf) -> PlateRead(text, conf, box) }
+            recognize(crop)?.let { (text, conf) -> PlateRead(text, conf, box) } ?: PlateRead("", 0f, box)
         }
 
     override fun readCrop(crop: Bitmap): PlateRead? =

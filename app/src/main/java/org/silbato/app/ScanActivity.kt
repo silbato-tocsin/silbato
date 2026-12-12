@@ -81,6 +81,10 @@ class ScanActivity : AppCompatActivity() {
     @Volatile private var lastError = ""
     private var prevBoxes: List<RectF> = emptyList()
     private var prevAt = 0L
+    // Brief de-duplication memory: salted hashes of recently read plates, dropped after RECENT_MILLIS.
+    // Lives in memory only and holds no plate text, just enough to avoid counting one plate many times.
+    private val recentReads = HashMap<Int, Long>()
+    private val salt = java.util.Random().nextInt()
     private var lastStatusAt = 0L
     private var statusLocked = false
 
@@ -224,27 +228,46 @@ class ScanActivity : AppCompatActivity() {
         val now = System.currentTimeMillis()
         framesSeen.incrementAndGet()
 
+        recentReads.values.removeAll { now - it > RECENT_MILLIS }
         val boxes = ArrayList<PlateOverlay.Box>(reads.size)
         val rects = ArrayList<RectF>(reads.size)
+        val recentBoxes = if (now - prevAt < 1500) prevBoxes else emptyList()
         for (read in reads) {
             // FIXED PRIVACY RULE: a read that does not match the watchlist is drawn as a bare bracket
-            // for half a second and then forgotten. Its text is not logged, stored, or sent.
-            // The on-screen counter above only counts boxes, never text. Do not add any branch that keeps it.
-            val match = matcher.match(read.text)
+            // for half a second and then forgotten. Its text is not logged, stored, or sent. The only trace is
+            // a salted hash in recentReads for a few seconds so the on-screen count doesn't double count.
+            // Do not add any branch that keeps it longer.
             val rect = RectF(read.box)
             rects.add(rect)
-            boxes.add(PlateOverlay.Box(rect, match != null))
+            val readable = read.text.isNotEmpty()
+            val match = if (readable) matcher.match(read.text) else null
+            val state = when {
+                match != null -> PlateOverlay.State.LISTED
+                readable && read.confidence >= CLEAR_CONFIDENCE -> PlateOverlay.State.CLEAR
+                else -> PlateOverlay.State.SEEN
+            }
+            boxes.add(PlateOverlay.Box(rect, state))
             if (match != null && tracker.offer(match, read.confidence, now)) main.post { raise(match, now) }
+
+            // Count a plate once: it must not overlap a recent box AND (if readable) not match a recent read.
+            val sameSpot = recentBoxes.any { overlapRatio(it, rect) > 0.2f }
+            val key = if (readable) (salt + org.silbato.core.PlateNormalizer.canonical(
+                org.silbato.core.PlateNormalizer.normalize(read.text))).hashCode() else null
+            val sameText = key != null && recentReads.containsKey(key)
+            if (!sameSpot && !sameText) platesSeen.incrementAndGet()
+            if (key != null) recentReads[key] = now
         }
-        // A box that overlaps nothing from the last second counts as a newly seen plate.
-        val recent = if (now - prevAt < 1000) prevBoxes else emptyList()
-        for (r2 in rects) if (recent.none { overlapRatio(it, r2) > 0.2f }) platesSeen.incrementAndGet()
         if (rects.isNotEmpty()) { prevBoxes = rects; prevAt = now }
         plateOverlay.update(w, h, boxes)
         if (now - lastStatusAt > 400) {
             lastStatusAt = now
             main.post { if (!statusLocked && reader != null) status.text = idleStatus() }
         }
+    }
+
+    private companion object {
+        const val RECENT_MILLIS = 8000L
+        const val CLEAR_CONFIDENCE = 0.8f
     }
 
     private fun overlapRatio(a: RectF, b: RectF): Float {
