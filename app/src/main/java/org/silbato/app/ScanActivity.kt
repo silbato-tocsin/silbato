@@ -125,6 +125,14 @@ class ScanActivity : AppCompatActivity() {
 
         val side = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         side.addView(sideButton("Stop") { finish() })
+        lateinit var boostBtn: Button
+        boostBtn = sideButton(if (settings.boost) "Boost: on" else "Boost: off") {
+            settings.boost = !settings.boost
+            reader?.boost = settings.boost
+            boostBtn.text = if (settings.boost) "Boost: on" else "Boost: off"
+            flash(if (settings.boost) "Contrast boost on" else "Contrast boost off")
+        }
+        side.addView(boostBtn)
         side.addView(sideButton("Auto focus") { releaseFocus() })
         side.addView(sideButton("Self-test") { runSelfTest() })
         controls.addView(side, FrameLayout.LayoutParams(-2, -2, Gravity.END or Gravity.CENTER_VERTICAL))
@@ -144,6 +152,7 @@ class ScanActivity : AppCompatActivity() {
             status.text = "Plate models missing. See docs/MODELS.md"
             null
         }
+        reader?.boost = settings.boost
         startCamera(preview)
         startLocation()
     }

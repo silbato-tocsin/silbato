@@ -17,6 +17,9 @@ import java.nio.FloatBuffer
 data class PlateRead(val text: String, val confidence: Float, val box: Rect)
 
 interface PlateReader : AutoCloseable {
+    /** Contrast boost for dim or washed-out scenes. See OnnxPlateReader. */
+    var boost: Boolean
+
     fun read(frame: Bitmap): List<PlateRead>
 
     /** Read characters from an image that is already just a plate (used by the self-test). */
@@ -75,6 +78,7 @@ class OnnxPlateReader(context: Context) : PlateReader {
             drawBitmap(Bitmap.createScaledBitmap(frame, w, h, true), padX.toFloat(), padY.toFloat(), null)
         }
         val px = IntArray(detSize * detSize).also { boxed.getPixels(it, 0, detSize, 0, 0, detSize, detSize) }
+        if (boost) boostDetectorPixels(px, padX, padY, w, h)
         val area = detSize * detSize
         val buf = FloatBuffer.allocate(3 * area)
         for (i in 0 until area) {
@@ -103,9 +107,76 @@ class OnnxPlateReader(context: Context) : PlateReader {
 
     // ---- stage 2: OCR (NHWC uint8, fixed slots, softmax per slot over alphabet) ----
 
+    @Volatile override var boost: Boolean = true
+
+    /**
+     * Reads the crop as captured, and (with boost on) also with its contrast stretched to the full range;
+     * keeps whichever read is more confident. Stretching rescues dim and shaded plates but can amplify
+     * noise on washed-out ones, so neither pass is trusted blindly.
+     */
     private fun recognize(crop: Bitmap): Pair<String, Float>? {
         val img = Bitmap.createScaledBitmap(crop, ocrW, ocrH, true)
         val px = IntArray(ocrW * ocrH).also { img.getPixels(it, 0, ocrW, 0, 0, ocrW, ocrH) }
+        val first = runOcr(px)
+        if (!boost || (first != null && first.second >= 0.97f)) return first
+        val stretched = stretchedCopy(px)?.let { runOcr(it) }
+        return listOfNotNull(first, stretched).maxByOrNull { it.second }
+    }
+
+    private fun lum(p: Int) = (((p shr 16) and 0xFF) * 299 + ((p shr 8) and 0xFF) * 587 + (p and 0xFF) * 114) / 1000
+
+    /** Brightness at the given fractions of the histogram, e.g. 0.02 and 0.98. */
+    private fun percentiles(hist: IntArray, total: Int, loFrac: Double, hiFrac: Double): Pair<Int, Int> {
+        var acc = 0; var lo = 0; var hi = 255
+        var gotLo = false
+        for (i in 0..255) {
+            acc += hist[i]
+            if (!gotLo && acc >= total * loFrac) { lo = i; gotLo = true }
+            if (acc >= total * hiFrac) { hi = i; break }
+        }
+        return lo to hi
+    }
+
+    private fun applyLut(px: IntArray, lut: IntArray) {
+        for (i in px.indices) {
+            val p = px[i]
+            px[i] = (p and 0xFF000000.toInt()) or (lut[(p shr 16) and 0xFF] shl 16) or
+                    (lut[(p shr 8) and 0xFF] shl 8) or lut[p and 0xFF]
+        }
+    }
+
+    private fun lutFor(lo: Int, hi: Int, gamma: Double): IntArray {
+        val range = maxOf(hi - lo, 1).toDouble()
+        return IntArray(256) { i ->
+            (Math.pow(((i - lo) / range).coerceIn(0.0, 1.0), gamma) * 255.0).toInt().coerceIn(0, 255)
+        }
+    }
+
+    /** Full-range contrast stretch of a plate crop; null when the crop is flat (nothing to stretch). */
+    private fun stretchedCopy(px: IntArray): IntArray? {
+        val hist = IntArray(256); for (p in px) hist[lum(p)]++
+        val (lo, hi) = percentiles(hist, px.size, 0.02, 0.98)
+        if (hi - lo < 8) return null
+        return px.copyOf().also { applyLut(it, lutFor(lo, hi, 1.0)) }
+    }
+
+    /**
+     * Detector input boost: stretch brightness over the real image area (not the grey padding) and lift
+     * shadows slightly, so dark car backs in bright scenes are easier to find. The stretch is capped so a
+     * flat, noisy scene is not blown up.
+     */
+    private fun boostDetectorPixels(px: IntArray, padX: Int, padY: Int, w: Int, h: Int) {
+        val hist = IntArray(256); var n = 0
+        for (y in padY until (padY + h).coerceAtMost(detSize)) for (x in padX until (padX + w).coerceAtMost(detSize)) {
+            hist[lum(px[y * detSize + x])]++; n++
+        }
+        if (n == 0) return
+        var (lo, hi) = percentiles(hist, n, 0.01, 0.995)
+        if (hi - lo < 90) { val c = (lo + hi) / 2; lo = (c - 45).coerceAtLeast(0); hi = (lo + 90).coerceAtMost(255) }
+        applyLut(px, lutFor(lo, hi, 0.8))
+    }
+
+    private fun runOcr(px: IntArray): Pair<String, Float>? {
         val bytes = ByteBuffer.allocateDirect(ocrW * ocrH * ocrChannels).order(ByteOrder.nativeOrder())
         for (p in px) {
             val r = (p shr 16) and 0xFF; val g = (p shr 8) and 0xFF; val b = p and 0xFF

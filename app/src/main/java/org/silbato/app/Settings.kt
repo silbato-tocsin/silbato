@@ -28,6 +28,11 @@ class Settings(context: Context) {
         get() = prefs.getBoolean("near", true)
         set(v) = prefs.edit().putBoolean("near", v).apply()
 
+    /** Contrast boost for dim, shaded or hazy scenes. On by default. */
+    var boost: Boolean
+        get() = prefs.getBoolean("boost", true)
+        set(v) = prefs.edit().putBoolean("boost", v).apply()
+
     /** Confirmed matches are deleted after this many hours. */
     var retentionHours: Int
         get() = prefs.getInt("retention_hours", 24)
