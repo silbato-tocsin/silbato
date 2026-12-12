@@ -18,6 +18,9 @@ data class PlateRead(val text: String, val confidence: Float, val box: Rect)
 
 interface PlateReader : AutoCloseable {
     fun read(frame: Bitmap): List<PlateRead>
+
+    /** Read characters from an image that is already just a plate (used by the self-test). */
+    fun readCrop(crop: Bitmap): PlateRead?
 }
 
 /**
@@ -55,6 +58,9 @@ class OnnxPlateReader(context: Context) : PlateReader {
             val crop = Bitmap.createBitmap(frame, box.left, box.top, box.width(), box.height())
             recognize(crop)?.let { (text, conf) -> PlateRead(text, conf, box) }
         }
+
+    override fun readCrop(crop: Bitmap): PlateRead? =
+        recognize(crop)?.let { (text, conf) -> PlateRead(text, conf, Rect(0, 0, crop.width, crop.height)) }
 
     // ---- stage 1: detection (letterboxed square input, NCHW float 0..1, end-to-end NMS output) ----
 
