@@ -146,6 +146,12 @@ public final class CoreTests {
         ok(csv.startsWith("time_utc,list,listed_plate"), "csv header");
         ok(csv.contains("1970-01-01T00:00:00Z,\"Net, A\",8ABC123"), "csv quoting and UTC time");
         ok(csv.contains("\"'=white \"\"Ford\"\"\""), "csv defuses formulas and escapes quotes");
+        ok(csv.contains("listing_status,agents_observed"), "csv has listing status and agents observed columns");
+        ok(csv.contains(",not noted"), "csv default: agents not noted");
+        rows.clear();
+        rows.add(new MatchLog.Row(0L, "N", "8ABC123", "EXACT", "", "white Ford", "suspected", true));
+        String csv2 = MatchLog.csv(rows);
+        ok(csv2.contains(",suspected,yes"), "csv carries listing status and agents observed");
     }
 
     static void xlsxFile(Path p) throws Exception {

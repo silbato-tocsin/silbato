@@ -106,7 +106,7 @@ class MainActivity : AppCompatActivity() {
                                 val now = System.currentTimeMillis()
                                 val report = "Source: uploaded photo\n" + org.silbato.core.MatchReport.text(m, now, LocationPolicy.NONE, null, null)
                                 matched[m.entry.plate] = Store.PendingMatch(now, m.entry.plate, report, m.entry.listName,
-                                    m.entry.rawPlate, m.strength.name, "", m.entry.describe())
+                                    m.entry.rawPlate, m.strength.name, "", m.entry.describe(), m.entry.confirmed ?: "")
                             }
                         } finally { bmp.recycle() }
                     }
@@ -320,11 +320,36 @@ class MainActivity : AppCompatActivity() {
     }
 
     /** CSV of confirmed matches only (never non-matching plates). Offers to clear them from the phone afterwards. */
+    /**
+     * Review step before export. A list can hold suspected vehicles as well as confirmed ones, so each match
+     * shows what the list says about it, and the verifier ticks the ones where agents were actually observed.
+     * Ticks are saved on the phone, and go into the CSV as "agents_observed".
+     */
     private fun exportPending() {
         val pending = store.pendingMatches(settings.retentionHours)
         if (pending.isEmpty()) return
+        val clock = SimpleDateFormat("MMM d HH:mm", Locale.getDefault())
+        val items = pending.map {
+            val status = it.listing.ifBlank { "status not on list" }
+            "${clock.format(Date(it.timeMillis))} · ${it.listedPlate} · $status" +
+                (if (it.vehicle.isNotBlank()) "\n${it.vehicle}" else "")
+        }.toTypedArray()
+        val checked = BooleanArray(pending.size) { pending[it].observed }
+        AlertDialog.Builder(this)
+            .setTitle("Tick the ones where agents were observed")
+            .setMultiChoiceItems(items, checked) { _, which, on -> checked[which] = on }
+            .setPositiveButton("Export") { _, _ ->
+                store.setObserved(pending.indices.filter { checked[it] }.map { pending[it].key }.toSet())
+                doExport()
+            }
+            .setNegativeButton("Cancel", null).show()
+    }
+
+    private fun doExport() {
+        val pending = store.pendingMatches(settings.retentionHours)
+        if (pending.isEmpty()) return
         val csv = MatchLog.csv(pending.map {
-            MatchLog.Row(it.timeMillis, it.list, it.listedPlate, it.matchType, it.area, it.vehicle)
+            MatchLog.Row(it.timeMillis, it.list, it.listedPlate, it.matchType, it.area, it.vehicle, it.listing, it.observed)
         })
         Alerts(this).shareToVerifier(csv, settings.verifierPackage)
         AlertDialog.Builder(this).setMessage("Exported ${pending.size} match(es). Clear them from the phone now?")

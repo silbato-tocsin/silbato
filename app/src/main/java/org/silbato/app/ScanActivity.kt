@@ -435,7 +435,7 @@ class ScanActivity : AppCompatActivity() {
             val area = if (loc != null && settings.locationPolicy != org.silbato.core.LocationPolicy.NONE)
                 settings.locationPolicy.format(loc.latitude, loc.longitude) else ""
             store.addMatch(Store.PendingMatch(now, m.entry.plate, report, m.entry.listName, m.entry.rawPlate,
-                m.strength.name, area, m.entry.describe()))
+                m.strength.name, area, m.entry.describe(), m.entry.confirmed ?: ""))
             exportCount = store.pendingMatches(settings.retentionHours).size
         }
     }

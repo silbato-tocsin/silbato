@@ -154,14 +154,18 @@ class Store(private val context: Context) {
     data class PendingMatch(
         val timeMillis: Long, val plate: String, val report: String,
         val list: String = "", val listedPlate: String = "", val matchType: String = "",
-        val area: String = "", val vehicle: String = ""
-    )
+        val area: String = "", val vehicle: String = "",
+        val listing: String = "", val observed: Boolean = false
+    ) {
+        /** Identifies one match for later edits. */
+        val key: String get() = "$timeMillis|$plate"
+    }
 
     fun addMatch(m: PendingMatch) {
         val arr = readMatches()
         arr.put(JSONObject().put("t", m.timeMillis).put("plate", m.plate).put("report", m.report)
             .put("list", m.list).put("lp", m.listedPlate).put("mt", m.matchType)
-            .put("area", m.area).put("veh", m.vehicle))
+            .put("area", m.area).put("veh", m.vehicle).put("ls", m.listing).put("obs", m.observed))
         matchesFile.writeText(arr.toString())
     }
 
@@ -171,8 +175,19 @@ class Store(private val context: Context) {
         return (0 until arr.length()).map {
             val o = arr.getJSONObject(it)
             PendingMatch(o.getLong("t"), o.getString("plate"), o.getString("report"),
-                o.optString("list"), o.optString("lp"), o.optString("mt"), o.optString("area"), o.optString("veh"))
+                o.optString("list"), o.optString("lp"), o.optString("mt"), o.optString("area"), o.optString("veh"),
+                o.optString("ls"), o.optBoolean("obs", false))
         }
+    }
+
+    /** Records which pending matches the verifier noted agents with; every other pending match is set to not noted. */
+    fun setObserved(observedKeys: Set<String>) {
+        val arr = readMatches()
+        for (i in 0 until arr.length()) {
+            val o = arr.getJSONObject(i)
+            o.put("obs", "${o.getLong("t")}|${o.getString("plate")}" in observedKeys)
+        }
+        matchesFile.writeText(arr.toString())
     }
 
     fun clearMatches() { secureDelete(matchesFile) }

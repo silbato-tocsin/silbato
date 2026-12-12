@@ -17,16 +17,25 @@ public final class MatchLog {
     public static final class Row {
         public final long timeMillis;
         public final String list, listedPlate, matchType, area, vehicle;
-        public Row(long timeMillis, String list, String listedPlate, String matchType, String area, String vehicle) {
+        /** What the list says about this vehicle (for example confirmed or suspected), if it has such a column. */
+        public final String listingStatus;
+        /** Whether the person who verified the match noted agents in or with the vehicle. */
+        public final boolean agentsObserved;
+        public Row(long timeMillis, String list, String listedPlate, String matchType, String area, String vehicle,
+                   String listingStatus, boolean agentsObserved) {
             this.timeMillis = timeMillis; this.list = list; this.listedPlate = listedPlate;
             this.matchType = matchType; this.area = area; this.vehicle = vehicle;
+            this.listingStatus = listingStatus == null ? "" : listingStatus; this.agentsObserved = agentsObserved;
+        }
+        public Row(long timeMillis, String list, String listedPlate, String matchType, String area, String vehicle) {
+            this(timeMillis, list, listedPlate, matchType, area, vehicle, "", false);
         }
     }
 
     public static String csv(List<Row> rows) {
         SimpleDateFormat iso = new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss'Z'", Locale.ROOT);
         iso.setTimeZone(TimeZone.getTimeZone("UTC"));
-        StringBuilder sb = new StringBuilder("time_utc,list,listed_plate,match_type,area,listed_vehicle,verified\r\n");
+        StringBuilder sb = new StringBuilder("time_utc,list,listed_plate,match_type,area,listed_vehicle,listing_status,agents_observed\r\n");
         for (Row r : rows) {
             sb.append(iso.format(new Date(r.timeMillis))).append(',')
               .append(cell(r.list)).append(',')
@@ -34,6 +43,8 @@ public final class MatchLog {
               .append(cell(r.matchType)).append(',')
               .append(cell(r.area)).append(',')
               .append(cell(r.vehicle)).append(',')
+              .append(cell(r.listingStatus)).append(',')
+              .append(r.agentsObserved ? "yes" : "not noted")
               .append("\r\n");
         }
         return sb.toString();
