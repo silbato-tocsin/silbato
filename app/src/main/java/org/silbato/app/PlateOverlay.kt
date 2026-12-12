@@ -11,7 +11,7 @@ import android.view.View
 /**
  * Draws corner brackets over every plate the detector finds, so the driver can see scanning works.
  * Yellow = plate found but not read reliably, green = read and not on the list, red = on the list. No plate text is drawn for non-matches, and boxes
- * live in memory for about half a second only.
+ * live in memory for a few seconds only, so a plate that flashes by stays marked long enough to notice.
  */
 class PlateOverlay(context: Context) : View(context) {
 
@@ -24,7 +24,8 @@ class PlateOverlay(context: Context) : View(context) {
     private val live = mutableListOf<Stamped>()
     private var frameW = 0
     private var frameH = 0
-    private val ttlMillis = 900L
+    // How long a bracket stays after its frame: found-only briefly, read longer, listed longest.
+    private fun ttl(s: State) = when (s) { State.SEEN -> 2500L; State.CLEAR -> 3500L; State.LISTED -> 5000L }
     private val maxProjectMillis = 600L
 
     // yellow = plate found, not read reliably yet; green = read, not on the list; red = on the list
@@ -45,10 +46,27 @@ class PlateOverlay(context: Context) : View(context) {
         val now = capturedAtUptime
         synchronized(live) {
             frameW = w; frameH = h
-            live.clear()
+            // Same-frame entries are replaced (first draw, then the recolored draw). Older entries stay,
+            // unless a new box now covers the same plate.
+            live.removeAll { it.at == now }
+            val clock = SystemClock.uptimeMillis()
+            live.removeAll { old ->
+                val age = minOf(clock - old.at, maxProjectMillis).toFloat()
+                val r = old.box.rect; val v = old.box.vel
+                val proj = RectF(r.left + v[0] * age, r.top + v[1] * age, r.right + v[2] * age, r.bottom + v[3] * age)
+                boxes.any { overlaps(proj, it.rect) }
+            }
             boxes.forEach { live.add(Stamped(it, now)) }
         }
         postInvalidateOnAnimation()
+    }
+
+    private fun overlaps(a: RectF, b: RectF): Boolean {
+        val iw = minOf(a.right, b.right) - maxOf(a.left, b.left)
+        val ih = minOf(a.bottom, b.bottom) - maxOf(a.top, b.top)
+        if (iw <= 0f || ih <= 0f) return false
+        val inter = iw * ih
+        return inter / minOf(a.width() * a.height(), b.width() * b.height()) > 0.25f
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -56,7 +74,7 @@ class PlateOverlay(context: Context) : View(context) {
         val items: List<Stamped>
         val fw: Int; val fh: Int
         synchronized(live) {
-            live.removeAll { now - it.at > ttlMillis }
+            live.removeAll { now - it.at > ttl(it.box.state) }
             items = live.toList(); fw = frameW; fh = frameH
         }
         if (items.isEmpty() || fw == 0 || fh == 0) return
@@ -79,6 +97,10 @@ class PlateOverlay(context: Context) : View(context) {
                 x1, y2, x1 + len, y2,  x1, y2, x1, y2 - len,
                 x2, y2, x2 - len, y2,  x2, y2, x2, y2 - len
             )
+            // fade over the last third of the bracket's life
+            val life = ttl(s.box.state).toFloat(); val left = life - (now - s.at)
+            val a = if (left > life / 3f) 255 else (255 * left / (life / 3f)).toInt().coerceIn(40, 255)
+            p.alpha = a; outline.alpha = a * 170 / 255
             canvas.drawLines(corners, outline)
             canvas.drawLines(corners, p)
             if (s.box.state == State.LISTED) {
