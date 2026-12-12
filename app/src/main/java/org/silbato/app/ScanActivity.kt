@@ -316,7 +316,7 @@ class ScanActivity : AppCompatActivity() {
         // Plates are wider than tall; drop boxes of other shapes and specks too small to read.
         val plausible = found.filter { it.height() > 0 && it.width() / it.height().toFloat() in 1.3f..6.5f && it.width() >= 16 }
         val now = SystemClock.uptimeMillis()
-        tracks.removeAll { now - it.at > 2000 }
+        tracks.removeAll { now - it.at > 3000 }
         recentReads.values.removeAll { now - it > RECENT_MILLIS }
 
         // Follow each box from frame to frame so one plate stays one track.
@@ -373,9 +373,9 @@ class ScanActivity : AppCompatActivity() {
                 tr.key = ("$salt:" + org.silbato.core.PlateNormalizer.canonical(
                     org.silbato.core.PlateNormalizer.normalize(read.text))).hashCode()
             }
-            // Count a plate once: after it has been tracked across 3 frames (rules out one-frame false
-            // detections), and only if it isn't a plate that was already counted in the last few seconds.
-            if (!tr.counted && tr.hits >= 3) {
+            // Count a plate once, from its first frame (at low frame rates a passing plate is rarely
+            // caught twice), and only if it isn't a plate that was already counted in the last few seconds.
+            if (!tr.counted) {
                 tr.counted = true
                 val k = tr.key
                 if (k == null || !recentReads.containsKey(k)) platesSeen.incrementAndGet()
