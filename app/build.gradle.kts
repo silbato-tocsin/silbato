@@ -34,6 +34,9 @@ android {
     }
 
     buildTypes {
+        // Debuggable apps run Java/Kotlin code several times slower on Android; the pixel loops that feed the
+        // models are heavy, so the test APK is built as non-debuggable.
+        getByName("debug") { isDebuggable = false }
         release {
             isMinifyEnabled = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
@@ -43,7 +46,10 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    kotlinOptions { jvmTarget = "17" }
+    kotlinOptions {
+        jvmTarget = "17"
+        freeCompilerArgs += listOf("-Xno-param-assertions", "-Xno-call-assertions", "-Xno-receiver-assertions")
+    }
     androidResources { noCompress += "onnx" }
 }
 

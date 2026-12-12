@@ -163,14 +163,15 @@ class OnnxPlateReader(context: Context) : PlateReader {
         boxed.recycle()
         if (boost) boostDetectorPixels(px, padX, padY, w, h)
         val area = detSize * detSize
-        val buf = FloatBuffer.allocate(3 * area)
+        val arr = FloatArray(3 * area)
+        val inv = 1f / 255f
         for (i in 0 until area) {
             val p = px[i]
-            buf.put(i, ((p shr 16) and 0xFF) / 255f)
-            buf.put(area + i, ((p shr 8) and 0xFF) / 255f)
-            buf.put(2 * area + i, (p and 0xFF) / 255f)
+            arr[i] = ((p shr 16) and 0xFF) * inv
+            arr[area + i] = ((p shr 8) and 0xFF) * inv
+            arr[2 * area + i] = (p and 0xFF) * inv
         }
-        val input = OnnxTensor.createTensor(env, buf, longArrayOf(1, 3, detSize.toLong(), detSize.toLong()))
+        val input = OnnxTensor.createTensor(env, FloatBuffer.wrap(arr), longArrayOf(1, 3, detSize.toLong(), detSize.toLong()))
         val boxes = mutableListOf<Pair<Rect, Float>>()
         detSession.run(mapOf(detSession.inputNames.first() to input)).use { out ->
             @Suppress("UNCHECKED_CAST")
@@ -250,7 +251,8 @@ class OnnxPlateReader(context: Context) : PlateReader {
     private fun boostDetectorPixels(px: IntArray, padX: Int, padY: Int, w: Int, h: Int) {
         val hist = IntArray(256); var n = 0
         for (y in padY until (padY + h).coerceAtMost(detSize)) for (x in padX until (padX + w).coerceAtMost(detSize)) {
-            hist[lum(px[y * detSize + x])]++; n++
+            val q = px[y * detSize + x]
+            hist[(((q shr 16) and 0xFF) * 299 + ((q shr 8) and 0xFF) * 587 + (q and 0xFF) * 114) / 1000]++; n++
         }
         if (n == 0) return
         var (lo, hi) = percentiles(hist, n, 0.01, 0.995)
