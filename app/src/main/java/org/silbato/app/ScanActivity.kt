@@ -251,7 +251,7 @@ class ScanActivity : AppCompatActivity() {
 
             // Count a plate once: it must not overlap a recent box AND (if readable) not match a recent read.
             val sameSpot = recentBoxes.any { overlapRatio(it, rect) > 0.2f }
-            val key = if (readable) (salt + org.silbato.core.PlateNormalizer.canonical(
+            val key = if (readable) ("$salt:" + org.silbato.core.PlateNormalizer.canonical(
                 org.silbato.core.PlateNormalizer.normalize(read.text))).hashCode() else null
             val sameText = key != null && recentReads.containsKey(key)
             if (!sameSpot && !sameText) platesSeen.incrementAndGet()
