@@ -4,12 +4,15 @@ on:
     paths: [".github/workflows/diag-ort.yml"]
 jobs:
   d:
-    runs-on: macos-15
+    runs-on: ubuntu-latest
     steps:
       - name: Probe
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
           set +e
-          curl -fsSL https://cdn.cocoapods.org/Specs/3/a/a/onnxruntime-c/1.22.0/onnxruntime-c.podspec.json | python3 -c "import json,sys; d=json.load(sys.stdin); print(json.dumps({k:d[k] for k in d if k in ('name','version','source','static_framework','vendored_frameworks','libraries','platforms')},indent=1))"
-          curl -fsSL https://cdn.cocoapods.org/Specs/8/2/b/onnxruntime-objc/1.22.0/onnxruntime-objc.podspec.json | python3 -c "import json,sys; d=json.load(sys.stdin); print(json.dumps({k:d[k] for k in d if k in ('name','version','source')},indent=1))"
-          for v in 1.22.0 1.23.0 1.24.2 1.30.0; do echo "== c $v"; curl -fsSL https://cdn.cocoapods.org/Specs/3/a/a/onnxruntime-c/$v/onnxruntime-c.podspec.json | python3 -c "import json,sys; print(json.load(sys.stdin)['source'])"; done
-          echo "shasum of mirror: 87058fc7142e989fb64cb0cc405abfb39405db96 (sha1)"
+          for r in ruit-es/flutter_onnxruntime hajisensai/Fushi syntheticinsights-llc/smartodo-build-deps FutureWorkshops/onnxruntime-pods matthiasn/lotti; do
+            echo "##### $r"
+            gh api "repos/$r/releases?per_page=100" --jq '.[] | select(.tag_name|test("onnx";"i")) | .tag_name as $t | .assets[] | select(.name|test("onnxruntime")) | [$t, .name, (.size|tostring), (.digest // "no-digest"), .browser_download_url] | join("  ")' 2>&1 | head -n 20
+          done
+          gh search repos "onnxruntime pods mirror" --limit 5 2>&1 | head
