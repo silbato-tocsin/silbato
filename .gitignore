@@ -18,3 +18,5 @@ ios/App/Info.plist
 ios/App/Resources/*.onnx
 *.ipa
 .swiftpm/
+ios/App/Pods/
+ios/App/*.xcworkspace/

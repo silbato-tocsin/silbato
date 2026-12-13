@@ -1,6 +1,10 @@
 import CoreGraphics
 import Foundation
-import OnnxRuntimeBindings
+#if canImport(OnnxRuntimeBindings)
+import OnnxRuntimeBindings      // Swift Package Manager build
+#else
+import onnxruntime_objc          // CocoaPods build (what CI uses)
+#endif
 
 /// One plate read from one camera frame. Held in memory only, for the length of one frame.
 struct PlateRead {

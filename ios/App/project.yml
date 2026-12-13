@@ -7,9 +7,6 @@ options:
 packages:
   SilbatoCore:
     path: ../SilbatoCore
-  OnnxRuntime:
-    url: https://github.com/microsoft/onnxruntime-swift-package-manager
-    from: 1.20.0
 targets:
   Silbato:
     type: application
@@ -20,8 +17,6 @@ targets:
         optional: true
     dependencies:
       - package: SilbatoCore
-      - package: OnnxRuntime
-        product: onnxruntime
     info:
       path: Info.plist
       properties:
