@@ -1,0 +1,19 @@
+name: Diag ORT
+on:
+  push:
+    paths: [".github/workflows/diag-ort.yml"]
+jobs:
+  d:
+    runs-on: macos-15
+    steps:
+      - name: Probe
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          echo "--- gh api"; gh api repos/microsoft/onnxruntime-swift-package-manager --jq '.full_name+" archived="+(.archived|tostring)+" private="+(.private|tostring)' || true
+          echo "--- tags"; gh api repos/microsoft/onnxruntime-swift-package-manager/tags --jq '.[].name' | head -n 12 || true
+          echo "--- pod"; pod --version || true
+          pod ms onnxruntime-objc 2>&1 | head -n 5 || true
+          pod trunk info onnxruntime-objc 2>&1 | head -n 25 || true
+          echo "--- c zip"; curl -sI https://download.onnxruntime.ai/pod-archive-onnxruntime-c-1.20.0.zip | head -n 5
+          curl -sI https://download.onnxruntime.ai/pod-archive-onnxruntime-c-1.22.0.zip | head -n 3
