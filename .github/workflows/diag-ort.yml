@@ -1,0 +1,21 @@
+name: Diag ORT
+on:
+  push:
+    paths: [".github/workflows/diag-ort.yml"]
+jobs:
+  d:
+    runs-on: macos-15
+    steps:
+      - name: Probe
+        run: |
+          set +e
+          pod repo update >/dev/null 2>&1
+          echo "=== podspec c"; pod spec cat onnxruntime-c --version=1.22.0 2>&1 | head -n 40
+          echo "=== podspec objc"; pod spec cat onnxruntime-objc --version=1.22.0 2>&1 | head -n 60
+          mkdir -p /tmp/m && cd /tmp/m
+          curl -fsSL -o c.zip https://github.com/ruit-es/flutter_onnxruntime/releases/download/onnxruntime-pods-1.22.0/pod-archive-onnxruntime-c-1.22.0.zip; echo "curl exit $?"
+          ls -la c.zip; shasum -a 1 c.zip; shasum -a 256 c.zip
+          unzip -q c.zip -d c; find c -maxdepth 4 | head -n 40
+          find c -name "*.modulemap"; find c -name "onnxruntime_c_api.h" | head -n 3
+          for f in $(find c -path "*ios-arm64/*" -name onnxruntime -type f | head -n 2); do echo "$f"; file "$f"; ls -la "$f"; done
+          cat $(find c -name Info.plist -path "*xcframework/Info.plist" | head -n 1) | head -n 60
