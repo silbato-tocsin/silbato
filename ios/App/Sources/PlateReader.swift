@@ -1,10 +1,5 @@
 import CoreGraphics
 import Foundation
-#if canImport(OnnxRuntimeBindings)
-import OnnxRuntimeBindings      // Swift Package Manager build
-#else
-import onnxruntime_objc          // CocoaPods build (what CI uses)
-#endif
 
 /// One plate read from one camera frame. Held in memory only, for the length of one frame.
 struct PlateRead {
@@ -31,9 +26,8 @@ final class PlateReader {
     /// Contrast boost for dim or washed-out scenes.
     var boost = true
 
-    private let env: ORTEnv
-    private let detSession: ORTSession
-    private let ocrSession: ORTSession
+    private let detSession: OrtModel
+    private let ocrSession: OrtModel
     private let detSize: Int
     private let detThreshold: Float
     private let ocrW: Int, ocrH: Int
@@ -65,16 +59,8 @@ final class PlateReader {
         padChar = Array(ocr["pad_char"] as? String ?? "_").first ?? "_"
         slots = ocr["max_slots"] as? Int ?? 10
 
-        let e = try ORTEnv(loggingLevel: ORTLoggingLevel.warning)
-        let dOpts = try ORTSessionOptions()
-        try dOpts.setIntraOpNumThreads(Int32(max(2, min(4, ProcessInfo.processInfo.activeProcessorCount))))
-        try dOpts.setGraphOptimizationLevel(ORTGraphOptimizationLevel.all)
-        let oOpts = try ORTSessionOptions()
-        try oOpts.setIntraOpNumThreads(2)
-        try oOpts.setGraphOptimizationLevel(ORTGraphOptimizationLevel.all)
-        env = e
-        detSession = try ORTSession(env: e, modelPath: try path(detFile), sessionOptions: dOpts)
-        ocrSession = try ORTSession(env: e, modelPath: try path(ocrFile), sessionOptions: oOpts)
+        detSession = try OrtModel(path: try path(detFile), threads: max(2, min(4, ProcessInfo.processInfo.activeProcessorCount)))
+        ocrSession = try OrtModel(path: try path(ocrFile), threads: 2)
     }
 
     // MARK: stage 1, detection
@@ -142,12 +128,9 @@ final class PlateReader {
             floats[area + i] = Float(px[4 * i + 1]) * inv
             floats[2 * area + i] = Float(px[4 * i + 2]) * inv
         }
-        let data = NSMutableData(bytes: floats, length: floats.count * MemoryLayout<Float>.size)
-        let shape: [NSNumber] = [1, 3, NSNumber(value: detSize), NSNumber(value: detSize)]
-        let input = try ORTValue(tensorData: data, elementType: ORTTensorElementDataType.float, shape: shape)
-        let outputs = try detSession.run(withInputs: ["images": input], outputNames: ["output0"], runOptions: nil)
-        guard let out = outputs["output0"] else { return [] }
-        let rows = readFloats(try out.tensorData())  // [N, 7] = batch, x1, y1, x2, y2, class, score
+        let rows = try detSession.run(inputName: "images", input: .float(floats),
+                                      shape: [1, 3, Int64(detSize), Int64(detSize)], outputName: "output0")
+        // rows is [N, 7] = batch, x1, y1, x2, y2, class, score
 
         var boxes: [(CGRect, Float)] = []
         var i = 0
@@ -166,13 +149,6 @@ final class PlateReader {
     }
 
     private func clamp(_ v: Int, _ lo: Int, _ hi: Int) -> Int { max(lo, min(hi, v)) }
-
-    private func readFloats(_ d: NSMutableData) -> [Float] {
-        let n = d.length / MemoryLayout<Float>.size
-        var a = [Float](repeating: 0, count: n)
-        a.withUnsafeMutableBytes { _ = d.getBytes($0.baseAddress!, length: n * MemoryLayout<Float>.size) }
-        return a
-    }
 
     // MARK: stage 2, reading
 
@@ -220,12 +196,8 @@ final class PlateReader {
     }
 
     private func runOcr(_ rgb: [UInt8]) throws -> (String, Float)? {
-        let data = NSMutableData(bytes: rgb, length: rgb.count)
-        let shape: [NSNumber] = [1, NSNumber(value: ocrH), NSNumber(value: ocrW), 3]
-        let input = try ORTValue(tensorData: data, elementType: ORTTensorElementDataType.uInt8, shape: shape)
-        let outputs = try ocrSession.run(withInputs: ["input": input], outputNames: ["plate"], runOptions: nil)
-        guard let out = outputs["plate"] else { return nil }
-        let flat = readFloats(try out.tensorData())
+        let flat = try ocrSession.run(inputName: "input", input: .uint8(rgb),
+                                      shape: [1, Int64(ocrH), Int64(ocrW), 3], outputName: "plate")
         let n = alphabet.count
         guard flat.count >= slots * n else { return nil }
         var text = ""

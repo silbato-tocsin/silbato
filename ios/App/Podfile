@@ -1,8 +1,0 @@
-platform :ios, '16.0'
-use_frameworks! :linkage => :static
-
-# ONNX Runtime from CocoaPods. The Swift package that Microsoft used to publish for this is no longer reachable.
-target 'Silbato' do
-  project 'Silbato.xcodeproj'
-  pod 'onnxruntime-objc'
-end

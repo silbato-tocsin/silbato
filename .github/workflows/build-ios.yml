@@ -50,17 +50,27 @@ jobs:
         working-directory: ios/App
         run: xcodegen generate
 
-      - name: Install ONNX Runtime (CocoaPods)
-        working-directory: ios/App
+      # Microsoft's own iOS download of ONNX Runtime (download.onnxruntime.ai) and its GitHub repos have been gone
+      # since Nov 2026. This is a community re-host of Microsoft's pod-archive-onnxruntime-c-1.22.0.zip
+      # (ruit-es/flutter_onnxruntime). Microsoft's CocoaPods spec carries no hash for it, so the copy cannot be
+      # checked against the original; the build pins the exact bytes by SHA-256 so it can never change silently.
+      - name: Fetch ONNX Runtime iOS framework (pinned)
+        env:
+          ORT_URL: https://github.com/ruit-es/flutter_onnxruntime/releases/download/onnxruntime-pods-1.22.0/pod-archive-onnxruntime-c-1.22.0.zip
+          ORT_SHA256: 90d9de5a139087a6b05a18125d01d01d198820e1731e6f0f11b38749b2ab181f
         run: |
-          pod install 2>&1 | tail -n 30
-          grep -A1 "onnxruntime" Podfile.lock | head -n 8
+          curl -fsSL -o "$RUNNER_TEMP/ort.zip" "$ORT_URL"
+          echo "$ORT_SHA256  $RUNNER_TEMP/ort.zip" | shasum -a 256 -c -
+          mkdir -p ios/App/Frameworks
+          unzip -q "$RUNNER_TEMP/ort.zip" -d "$RUNNER_TEMP/ort"
+          cp -R "$RUNNER_TEMP/ort/onnxruntime.xcframework" ios/App/Frameworks/
+          ls ios/App/Frameworks/onnxruntime.xcframework
 
       - name: Build for device, unsigned
         working-directory: ios/App
         run: |
           set -o pipefail
-          xcodebuild -workspace Silbato.xcworkspace -scheme Silbato -configuration Release -sdk iphoneos \
+          xcodebuild -project Silbato.xcodeproj -scheme Silbato -configuration Release -sdk iphoneos \
             -derivedDataPath "$RUNNER_TEMP/dd" \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
             build 2>&1 | tee "$RUNNER_TEMP/xcodebuild.log" | grep -E "error:|BUILD" | sort -u | head -n 80

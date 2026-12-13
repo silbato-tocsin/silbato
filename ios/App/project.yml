@@ -17,6 +17,8 @@ targets:
         optional: true
     dependencies:
       - package: SilbatoCore
+      - framework: Frameworks/onnxruntime.xcframework
+        embed: false
     info:
       path: Info.plist
       properties:
@@ -35,5 +37,7 @@ targets:
         MARKETING_VERSION: 0.1.0
         CURRENT_PROJECT_VERSION: 1
         SWIFT_VERSION: "5.9"
+        SWIFT_OBJC_BRIDGING_HEADER: Sources/Silbato-Bridging-Header.h
+        OTHER_LDFLAGS: "$(inherited) -lc++"
         TARGETED_DEVICE_FAMILY: "1"
         DEVELOPMENT_ASSET_PATHS: ""
