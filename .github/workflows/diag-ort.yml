@@ -9,13 +9,7 @@ jobs:
       - name: Probe
         run: |
           set +e
-          pod repo update >/dev/null 2>&1
-          echo "=== podspec c"; pod spec cat onnxruntime-c --version=1.22.0 2>&1 | head -n 40
-          echo "=== podspec objc"; pod spec cat onnxruntime-objc --version=1.22.0 2>&1 | head -n 60
-          mkdir -p /tmp/m && cd /tmp/m
-          curl -fsSL -o c.zip https://github.com/ruit-es/flutter_onnxruntime/releases/download/onnxruntime-pods-1.22.0/pod-archive-onnxruntime-c-1.22.0.zip; echo "curl exit $?"
-          ls -la c.zip; shasum -a 1 c.zip; shasum -a 256 c.zip
-          unzip -q c.zip -d c; find c -maxdepth 4 | head -n 40
-          find c -name "*.modulemap"; find c -name "onnxruntime_c_api.h" | head -n 3
-          for f in $(find c -path "*ios-arm64/*" -name onnxruntime -type f | head -n 2); do echo "$f"; file "$f"; ls -la "$f"; done
-          cat $(find c -name Info.plist -path "*xcframework/Info.plist" | head -n 1) | head -n 60
+          curl -fsSL https://cdn.cocoapods.org/Specs/3/a/a/onnxruntime-c/1.22.0/onnxruntime-c.podspec.json | python3 -c "import json,sys; d=json.load(sys.stdin); print(json.dumps({k:d[k] for k in d if k in ('name','version','source','static_framework','vendored_frameworks','libraries','platforms')},indent=1))"
+          curl -fsSL https://cdn.cocoapods.org/Specs/8/2/b/onnxruntime-objc/1.22.0/onnxruntime-objc.podspec.json | python3 -c "import json,sys; d=json.load(sys.stdin); print(json.dumps({k:d[k] for k in d if k in ('name','version','source')},indent=1))"
+          for v in 1.22.0 1.23.0 1.24.2 1.30.0; do echo "== c $v"; curl -fsSL https://cdn.cocoapods.org/Specs/3/a/a/onnxruntime-c/$v/onnxruntime-c.podspec.json | python3 -c "import json,sys; print(json.load(sys.stdin)['source'])"; done
+          echo "shasum of mirror: 87058fc7142e989fb64cb0cc405abfb39405db96 (sha1)"
