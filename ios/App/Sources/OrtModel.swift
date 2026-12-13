@@ -34,7 +34,7 @@ final class OrtModel {
 
     private func check(_ st: OpaquePointer?) throws {
         guard let st = st else { return }
-        let msg = String(cString: api.GetErrorMessage!(st))
+        let msg = api.GetErrorMessage!(st).map { String(cString: $0) } ?? "ONNX Runtime error"
         api.ReleaseStatus!(st)
         throw OrtError(message: msg)
     }
