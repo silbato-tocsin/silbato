@@ -11,3 +11,10 @@ app/src/main/assets/models/*.onnx
 # Never commit a real watchlist
 *.xlsx
 watchlist*.csv
+# iOS
+ios/SilbatoCore/.build/
+ios/App/Silbato.xcodeproj/
+ios/App/Info.plist
+ios/App/Resources/*.onnx
+*.ipa
+.swiftpm/

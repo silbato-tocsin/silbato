@@ -1,0 +1,44 @@
+name: Silbato
+options:
+  bundleIdPrefix: org.silbato
+  deploymentTarget:
+    iOS: "16.0"
+  createIntermediateGroups: true
+packages:
+  SilbatoCore:
+    path: ../SilbatoCore
+  OnnxRuntime:
+    url: https://github.com/microsoft/onnxruntime-swift-package-manager
+    from: 1.20.0
+targets:
+  Silbato:
+    type: application
+    platform: iOS
+    sources:
+      - path: Sources
+      - path: Resources
+        optional: true
+    dependencies:
+      - package: SilbatoCore
+      - package: OnnxRuntime
+        product: onnxruntime
+    info:
+      path: Info.plist
+      properties:
+        CFBundleDisplayName: Silbato
+        UILaunchScreen: {}
+        NSCameraUsageDescription: Silbato reads license plates with the camera, on this phone only. Nothing is sent anywhere.
+        NSLocationWhenInUseUsageDescription: Silbato can attach a rough area to a confirmed match. Turn this off in Settings inside the app.
+        ITSAppUsesNonExemptEncryption: false
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: org.silbato.app
+        MARKETING_VERSION: 0.1.0
+        CURRENT_PROJECT_VERSION: 1
+        SWIFT_VERSION: "5.9"
+        TARGETED_DEVICE_FAMILY: "1"
+        DEVELOPMENT_ASSET_PATHS: ""

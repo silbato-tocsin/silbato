@@ -1,0 +1,84 @@
+# Builds an UNSIGNED iOS app (.ipa) on a GitHub Mac. Re-sign it on your own phone with AltStore, SideStore or
+# Sideloadly (a free Apple ID works). The latest build is also kept on a single-commit branch named "ios".
+name: Build iOS
+
+on:
+  push:
+    paths:
+      - "ios/**"
+      - "scripts/**"
+      - "app/src/main/assets/models/models.json"
+      - ".github/workflows/build-ios.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  core-tests:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Swift core tests
+        working-directory: ios/SilbatoCore
+        run: swift test
+
+  build:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Tools
+        run: |
+          brew install xcodegen
+          xcodebuild -version
+
+      - name: Fetch plate models
+        run: |
+          pip install open-image-models "fast-plate-ocr[onnx]"
+          python scripts/fetch_models.py
+          cp app/src/main/assets/models/plate_detector.onnx ios/App/Resources/
+          cp app/src/main/assets/models/plate_ocr.onnx ios/App/Resources/
+          cp app/src/main/assets/models/models.json ios/App/Resources/
+          ls -la ios/App/Resources
+
+      - name: Generate Xcode project
+        working-directory: ios/App
+        run: xcodegen generate
+
+      - name: Build for device, unsigned
+        working-directory: ios/App
+        run: |
+          set -o pipefail
+          xcodebuild -project Silbato.xcodeproj -scheme Silbato -configuration Release -sdk iphoneos \
+            -derivedDataPath "$RUNNER_TEMP/dd" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            build 2>&1 | tee "$RUNNER_TEMP/xcodebuild.log" | grep -E "error:|warning: unre|BUILD|Compiling|Linking" | tail -n 120
+
+      - name: Package unsigned IPA
+        run: |
+          APP="$RUNNER_TEMP/dd/Build/Products/Release-iphoneos/Silbato.app"
+          test -d "$APP"
+          mkdir -p "$RUNNER_TEMP/ipa/Payload"
+          cp -R "$APP" "$RUNNER_TEMP/ipa/Payload/"
+          (cd "$RUNNER_TEMP/ipa" && zip -qry Silbato.ipa Payload)
+          ls -la "$RUNNER_TEMP/ipa/Silbato.ipa"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: silbato-ios-ipa
+          path: ${{ runner.temp }}/ipa/Silbato.ipa
+          retention-days: 7
+
+      - name: Publish IPA to ios branch
+        run: |
+          mkdir /tmp/iosout && cp "$RUNNER_TEMP/ipa/Silbato.ipa" /tmp/iosout/Silbato.ipa
+          cd /tmp/iosout && git init -q -b ios
+          git config user.name "silbato-tocsin"
+          git config user.email "silbato-tocsin@users.noreply.github.com"
+          git add . && git commit -q -m "Latest unsigned IPA"
+          git push -q -f "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}" ios

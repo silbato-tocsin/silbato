@@ -1,0 +1,19 @@
+{
+  "_comment": "Values must match the model files you place in this folder. Check each model's own config (fast-plate-ocr ships a plate_config.yaml) before building. See docs/MODELS.md.",
+  "detector": {
+    "file": "plate_detector.onnx",
+    "source": "open-image-models: yolo-v9-t-640-license-plate-end2end",
+    "input_size": 640,
+    "score_threshold": 0.18
+  },
+  "ocr": {
+    "file": "plate_ocr.onnx",
+    "source": "fast-plate-ocr: global model (cct-xs-v2-global-model or newer)",
+    "input_width": 128,
+    "input_height": 64,
+    "channels": 3,
+    "alphabet": "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ_",
+    "pad_char": "_",
+    "max_slots": 10
+  }
+}
